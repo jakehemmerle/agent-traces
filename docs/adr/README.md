@@ -1,0 +1,12 @@
+# Architecture decision records
+
+Each record covers one decision in one or two pages. An accepted record is not edited. A new record replaces it, and the old record's status becomes `superseded by NNNN`.
+
+Files are named `NNNN-kebab-title.md`. Numbers are never reused. Each record has a date, a status (`proposed`, `accepted`, or `superseded by NNNN`), and four sections: Context, Options considered, Decision, Consequences.
+
+| Number | Decision | Status |
+|---|---|---|
+| [0001](0001-canonical-schema.md) | Canonical schema | accepted |
+| [0002](0002-storage-portability-seam.md) | Storage portability seam | accepted |
+| [0003](0003-raw-collection.md) | Raw collection | accepted |
+| [0004](0004-orchestration-and-environments.md) | Orchestration and environments | accepted |

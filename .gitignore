@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.direnv/
+result
+result-*
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+.env
+.env.*
