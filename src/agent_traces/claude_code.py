@@ -109,7 +109,14 @@ class MalformedTrace(FormatError):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SourceFile:
-    """One captured session file: the values ``raw_files`` needs, and its lines."""
+    """One captured session file: the values ``raw_files`` needs, and its lines.
+
+    ``sha256`` and ``byte_length`` describe the captured bytes. ``lines`` are
+    those bytes after the scrub stage at ``scrub_version``. Only
+    ``agent_traces.scrub.scrub`` sets ``scrub_version``. A test that builds a
+    file from unscrubbed lines sets it to None, and the loader refuses such a
+    file.
+    """
 
     device_id: str
     capture_id: str
@@ -119,6 +126,7 @@ class SourceFile:
     sha256: str
     byte_length: int
     lines: tuple[Line, ...]
+    scrub_version: str | None
 
     @property
     def session_id(self) -> str:

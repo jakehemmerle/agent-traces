@@ -1,0 +1,23 @@
+# The gitleaks rules of the scrub stage: the default rules of the installed
+# gitleaks, minus the rules that find a secret by its randomness alone.
+#
+# generic-api-key reports any token of 10 or more characters with Shannon
+# entropy of 3.5 or more that follows a common word such as "key", "token",
+# "auth", "secret" or "password". Session files hold many such tokens that are
+# not secrets: UUIDs, SHA-256 hashes, and base64 ids next to words like
+# "cache key:" or "token=". Each one redacted breaks a link that review needs.
+#
+# The other rules that carry an entropy threshold stay on. Each of them matches
+# a known token shape, such as the "ghp_" prefix of a GitHub token, and uses
+# entropy only to skip placeholders of that shape.
+#
+# One known gap remains. sourcegraph-access-token also matches any 40-character
+# hex string, such as a git commit hash, in a string that contains "sourcegraph"
+# or "sgp_".
+#
+# The scrub stage version includes a hash of this file, so a change here makes
+# every file need the stage again.
+
+[extend]
+useDefault = true
+disabledRules = ["generic-api-key"]

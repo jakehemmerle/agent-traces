@@ -1,5 +1,6 @@
 """Helpers and seed data for the tests that run against a migrated database."""
 
+import functools
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import sys
 from collections.abc import Callable, Iterable
 from dataclasses import fields
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
@@ -25,6 +27,7 @@ from agent_traces.rows import (
     Usage,
     session_id,
 )
+from agent_traces.scrub import Capture, ScrubbedTrace, scrub
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "claude-code"
@@ -288,8 +291,8 @@ def seed(conn: psycopg.Connection) -> int:
     return row[0]
 
 
-def read_fixture(name: str) -> list[SourceFile]:
-    """Read a Claude Code fixture as parser input, top-level file first.
+def fixture_captures(name: str) -> list[Capture]:
+    """Return a Claude Code fixture's files as captures, top-level file first.
 
     The archive will supply device_id, source_id and capture_id. Here device_id
     is a constant, source_id is the SHA-256 of the relative path, and capture_id
@@ -297,26 +300,57 @@ def read_fixture(name: str) -> list[SourceFile]:
     """
     root = FIXTURES / name
     paths = sorted(root.rglob("*.jsonl"), key=lambda p: (p.parent.name == "subagents", p))
+    return [capture(path.relative_to(root).as_posix(), path.read_bytes()) for path in paths]
+
+
+def capture(relative_path: str, data: bytes) -> Capture:
+    """Return a capture of ``data`` with ids derived the way ``fixture_captures`` derives them."""
+    source_id = sha(relative_path)
+    return Capture(
+        device_id=FIXTURE_DEVICE,
+        capture_id=sha(source_id + hashlib.sha256(data).hexdigest()),
+        source_id=source_id,
+        harness=HARNESS,
+        relative_path=relative_path.encode(),
+        data=data,
+    )
+
+
+def jsonl(lines: Iterable[Any]) -> bytes:
+    """Encode lines the way Claude Code writes them: compact JSON, one object per line."""
+    text = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in lines)
+    return text.encode()
+
+
+def read_fixture(name: str) -> list[SourceFile]:
+    """Read a Claude Code fixture as parser input, without the scrub stage.
+
+    The lines are unscrubbed and ``scrub_version`` is None, so the loader
+    refuses these files. Tests that load use ``scrub_fixture``.
+    """
     sources = []
-    for path in paths:
-        data = path.read_bytes()
-        relative = path.relative_to(root).as_posix()
-        source_id = sha(relative)
-        payload = hashlib.sha256(data).hexdigest()
-        text = data.decode().removesuffix("\n")
+    for c in fixture_captures(name):
+        text = c.data.decode().removesuffix("\n")
         sources.append(
             SourceFile(
-                device_id=FIXTURE_DEVICE,
-                capture_id=sha(source_id + payload),
-                source_id=source_id,
-                harness=HARNESS,
-                relative_path=relative.encode(),
-                sha256=payload,
-                byte_length=len(data),
+                device_id=c.device_id,
+                capture_id=c.capture_id,
+                source_id=c.source_id,
+                harness=c.harness,
+                relative_path=c.relative_path,
+                sha256=hashlib.sha256(c.data).hexdigest(),
+                byte_length=len(c.data),
                 lines=tuple(json.loads(line) for line in text.split("\n")),
+                scrub_version=None,
             )
         )
     return sources
+
+
+@functools.cache
+def scrub_fixture(name: str) -> ScrubbedTrace:
+    """Return a fixture after the scrub stage. One gitleaks run per fixture per test session."""
+    return scrub(fixture_captures(name))
 
 
 def profile(name: str) -> dict:
