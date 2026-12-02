@@ -14,7 +14,7 @@ from agent_traces.claude_code import PARSER_VERSION, parse
 from agent_traces.load import PARSE_STAGE, load_trace, needs_stage
 from agent_traces.scrub import SCRUB_STAGE
 from agent_traces.trace import SourceFile
-from support import FIXTURE_NAMES, profile, read_fixture, scrub_fixture
+from support import FIXTURE_NAMES, profile, read_fixture, record_files, scrub_fixture
 
 TABLES = (
     "raw_files",
@@ -27,11 +27,13 @@ TABLES = (
     "traces",
     "annotations",
     "ledger",
+    "inventories",
 )
 
 
 def _load(db: psycopg.Connection, name: str, parser_version: str = PARSER_VERSION) -> list[Any]:
     sources = scrub_fixture(name).files
+    record_files(db, sources)
     load_trace(db, parse(sources, parser_version))
     db.commit()
     return sources
@@ -290,6 +292,14 @@ def test_ledger_marks_each_file_scrubbed_and_parsed_at_its_versions(
 def test_loader_refuses_unscrubbed_files(db: psycopg.Connection) -> None:
     with pytest.raises(ValueError, match="not scrubbed"):
         load_trace(db, parse(read_fixture("fork")))
+    db.rollback()
+
+    assert _snapshot(db) == {table: [] for table in TABLES}
+
+
+def test_loader_refuses_files_that_discovery_did_not_record(db: psycopg.Connection) -> None:
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        load_trace(db, parse(scrub_fixture("fork").files))
     db.rollback()
 
     assert _snapshot(db) == {table: [] for table in TABLES}

@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import fields
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -101,6 +102,7 @@ PARENT = session_id(DEVICE, PARENT_SOURCE)
 CHILD = session_id(DEVICE, CHILD_SOURCE)
 RAW_LINES = {PARENT_SHA: 4, CHILD_SHA: 2}
 SPAWN_CALL = "toolu_spawn"
+CAPTURED_AT = datetime(2026, 12, 1, 4, 0, tzinfo=UTC)
 
 
 def parent_rows(parser_version: str = "1") -> list[NormalizedRow]:
@@ -250,15 +252,27 @@ def seed(conn: psycopg.Connection) -> int:
     Returns the annotation id. The annotation targets the parent's assistant
     message at line 2, block 0.
     """
-    for sha256, count in RAW_LINES.items():
+    conn.execute(
+        "INSERT INTO inventories (sequence, sha256, entry_count) VALUES (1, %s, 2)", ["0" * 64]
+    )
+    for line, (sha256, count) in enumerate(RAW_LINES.items(), 1):
         source = PARENT_SOURCE if sha256 == PARENT_SHA else CHILD_SOURCE
         conn.execute(
             """
             INSERT INTO raw_files
-                (device_id, capture_id, source_id, harness, relative_path, sha256, byte_length)
-            VALUES (%s, %s, %s, 'claude-code', %s, %s, 100)
+                (device_id, capture_id, source_id, harness, root_id, relative_path, sha256,
+                 byte_length, captured_at, inventory_sequence, inventory_line)
+            VALUES (%s, %s, %s, 'claude', 'claude-projects', %s, %s, 100, %s, 1, %s)
             """,
-            [DEVICE, sha(source + sha256), source, b"projects/demo/session.jsonl", sha256],
+            [
+                DEVICE,
+                sha(source + sha256),
+                source,
+                b"demo/session.jsonl",
+                sha256,
+                CAPTURED_AT,
+                line,
+            ],
         )
         for line_no in range(1, count + 1):
             conn.execute(
@@ -290,6 +304,41 @@ def seed(conn: psycopg.Connection) -> int:
     conn.commit()
     assert row is not None
     return row[0]
+
+
+def record_files(conn: psycopg.Connection, files: Iterable[SourceFile]) -> None:
+    """Give each file a raw_files row, as discovery does from an inventory.
+
+    The loader refuses a file without one. The rows come from one inventory,
+    and a file that already has a row keeps it.
+    """
+    conn.execute(
+        "INSERT INTO inventories (sequence, sha256, entry_count) VALUES (1, %s, 0)"
+        " ON CONFLICT DO NOTHING",
+        ["0" * 64],
+    )
+    for f in files:
+        conn.execute(
+            """
+            INSERT INTO raw_files
+                (device_id, capture_id, source_id, harness, root_id, relative_path, sha256,
+                 byte_length, captured_at, inventory_sequence, inventory_line)
+            SELECT %s, %s, %s, %s, 'test-root', %s, %s, %s, %s, 1,
+                coalesce(max(inventory_line), 0) + 1
+            FROM raw_files WHERE inventory_sequence = 1
+            ON CONFLICT (device_id, capture_id) DO NOTHING
+            """,
+            [
+                f.device_id,
+                f.capture_id,
+                f.source_id,
+                f.harness,
+                f.relative_path,
+                f.sha256,
+                f.byte_length,
+                CAPTURED_AT,
+            ],
+        )
 
 
 def fixture_captures(name: str) -> list[Capture]:

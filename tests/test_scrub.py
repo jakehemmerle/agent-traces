@@ -21,7 +21,7 @@ import pytest
 from agent_traces.claude_code import parse
 from agent_traces.load import load_trace
 from agent_traces.scrub import CONFIG, Capture, ScrubbedTrace, ScrubError, scrub, stage_version
-from support import FIXTURE_NAMES, capture, jsonl, read_fixture, scrub_fixture
+from support import FIXTURE_NAMES, capture, jsonl, read_fixture, record_files, scrub_fixture
 
 type Lines = Sequence[dict[str, Any]]
 
@@ -338,7 +338,9 @@ def _dump_leaks(dump: str) -> list[str]:
 
 
 def _scrub_and_load(db: psycopg.Connection, captures: list[Capture], **options: Any) -> None:
-    load_trace(db, parse(scrub(captures, **options).files))
+    files = scrub(captures, **options).files
+    record_files(db, files)
+    load_trace(db, parse(files))
     db.commit()
 
 

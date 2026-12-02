@@ -2,9 +2,9 @@
 
 ``load_trace`` writes one trace in one transaction:
 
-1. The raw files and their scrubbed lines. These are keyed by content. A line
-   that is already loaded gets the new scrubbed text, so a re-scrub with new
-   rules replaces what an older scrub loaded.
+1. The scrubbed lines of each file. These are keyed by content. A line that is
+   already loaded gets the new scrubbed text, so a re-scrub with new rules
+   replaces what an older scrub loaded.
 2. The trace's sessions. It deletes every session of the trace, which cascades
    to their rows, and inserts the parsed rows. The event keys come back the
    same, so annotations and extracted labels still resolve.
@@ -13,7 +13,9 @@
    its lines, and the stage ``parse`` at the parser's version.
 
 Loading the same trace twice leaves every table as it was after the first load.
-The loader refuses a file that the scrub stage did not produce.
+The loader refuses a file that the scrub stage did not produce. Discovery writes
+``raw_files`` from the inventories, and the ledger's foreign key to it fails the
+whole transaction for a file that discovery did not record.
 """
 
 from collections.abc import Iterable, Sequence
@@ -55,26 +57,6 @@ def load_trace(conn: psycopg.Connection, parsed: ParsedTrace) -> None:
         raise ValueError(f"refusing to load files that are not scrubbed: {unscrubbed}")
     trace = parsed.trace
     with conn.transaction(), conn.cursor() as cur:
-        cur.executemany(
-            """
-            INSERT INTO raw_files
-                (device_id, capture_id, source_id, harness, relative_path, sha256, byte_length)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT DO NOTHING
-            """,
-            [
-                (
-                    f.device_id,
-                    f.capture_id,
-                    f.source_id,
-                    f.harness,
-                    f.relative_path,
-                    f.sha256,
-                    f.byte_length,
-                )
-                for f in parsed.files
-            ],
-        )
         cur.executemany(
             """
             INSERT INTO raw_events (source_sha256, line_no, event) VALUES (%s, %s, %s)
