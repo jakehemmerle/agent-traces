@@ -24,3 +24,18 @@ nix develop -c uv run alembic upgrade head
 ```
 
 To undo every migration, run `alembic downgrade base` the same way.
+
+## Make a Claude Code fixture
+
+The directories under `tests/fixtures/claude-code/` hold content-free copies of real Claude Code sessions. The module `agent_traces.skeleton` makes them. It keeps the line types, the content block types, the links between lines and files, the token counts, and the time between lines. It replaces text, paths, names, and tool inputs with placeholders such as `str-00042`, and it replaces each id with a fake id of the same shape.
+
+To regenerate a fixture, remove its directory and run the tool on the session's top-level file:
+
+```sh
+rm -r tests/fixtures/claude-code/fork
+nix develop -c uv run python -m agent_traces.skeleton ~/.claude/projects/PROJECT/SESSION.jsonl tests/fixtures/claude-code/fork
+```
+
+The tool also reads `SESSION/subagents/*.jsonl` next to that file. It prints the key names that it replaced to stderr. Add a key to the rules in `src/agent_traces/skeleton.py` only if its value can never hold transcript content. The tool refuses to write anything if the structural counts of its output differ from those of its input. Keep the source path out of commits.
+
+`tests/test_fixtures.py` guards the committed fixtures without running the tool. It checks that every key and every string is an allowlisted name or value, a generated placeholder, a fake id, or a shifted timestamp. It also checks that each fixture still matches the structural counts in its `profile.json`.
