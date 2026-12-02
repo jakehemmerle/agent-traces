@@ -133,6 +133,7 @@ class SourceFile:
 class ParsedTrace:
     """Everything a loader writes for one trace. Rows are in insertion order."""
 
+    parser_version: str
     trace: Trace
     files: tuple[SourceFile, ...]
     sessions: tuple[Session, ...]
@@ -477,6 +478,7 @@ def parse(sources: Sequence[SourceFile], parser_version: str = PARSER_VERSION) -
     tool_calls = [c for f in ordered for c in _tool_calls(f)]
     compactions = [c for f in ordered for c in _compactions(f)]
     return ParsedTrace(
+        parser_version=parser_version,
         trace=Trace(
             trace_id=trace_id,
             session_count=len(sessions),
