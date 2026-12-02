@@ -44,8 +44,8 @@ from agent_traces.rows import (
     ToolCall,
     Trace,
     Usage,
-    session_id,
 )
+from agent_traces.trace import Line, ParsedTrace, SourceFile
 
 PARSER_VERSION = "1"
 HARNESS = "claude-code"
@@ -65,8 +65,6 @@ BLOCK_KINDS: Mapping[str, Kind] = {
     "tool_use": Kind.TOOL_USE,
     "tool_result": Kind.TOOL_RESULT,
 }
-
-type Line = Mapping[str, Any]
 
 
 class FormatError(Exception):
@@ -105,50 +103,6 @@ class UnsupportedHarnessVersion(FormatError):
 
 class MalformedTrace(FormatError):
     """The files break a rule of the format, such as a parent that is not earlier."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SourceFile:
-    """One captured session file: the values ``raw_files`` needs, and its lines.
-
-    ``sha256`` and ``byte_length`` describe the captured bytes. ``lines`` are
-    those bytes after the scrub stage at ``scrub_version``. Only
-    ``agent_traces.scrub.scrub`` sets ``scrub_version``. A test that builds a
-    file from unscrubbed lines sets it to None, and the loader refuses such a
-    file.
-    """
-
-    device_id: str
-    capture_id: str
-    source_id: str
-    harness: str
-    relative_path: bytes
-    sha256: str
-    byte_length: int
-    lines: tuple[Line, ...]
-    scrub_version: str | None
-
-    @property
-    def session_id(self) -> str:
-        return session_id(self.device_id, self.source_id)
-
-    @property
-    def path(self) -> str:
-        return self.relative_path.decode(errors="replace")
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ParsedTrace:
-    """Everything a loader writes for one trace. Rows are in insertion order."""
-
-    parser_version: str
-    trace: Trace
-    files: tuple[SourceFile, ...]
-    sessions: tuple[Session, ...]
-    messages: tuple[Message, ...]
-    tool_calls: tuple[ToolCall, ...]
-    usage: tuple[Usage, ...]
-    compactions: tuple[Compaction, ...]
 
 
 @dataclass(frozen=True, slots=True)

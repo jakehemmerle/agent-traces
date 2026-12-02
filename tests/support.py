@@ -17,7 +17,7 @@ import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from agent_traces.claude_code import HARNESS, SourceFile
+from agent_traces.claude_code import HARNESS
 from agent_traces.rows import (
     Compaction,
     Message,
@@ -28,6 +28,7 @@ from agent_traces.rows import (
     session_id,
 )
 from agent_traces.scrub import Capture, ScrubbedTrace, scrub
+from agent_traces.trace import SourceFile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "claude-code"

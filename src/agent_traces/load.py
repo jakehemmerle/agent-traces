@@ -23,9 +23,9 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from agent_traces.claude_code import ParsedTrace
 from agent_traces.rows import NormalizedRow
 from agent_traces.scrub import SCRUB_STAGE
+from agent_traces.trace import ParsedTrace
 
 PARSE_STAGE = "parse"
 

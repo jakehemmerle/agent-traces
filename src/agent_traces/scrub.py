@@ -3,7 +3,7 @@
 ADR 0004 says that only scrubbed text reaches Postgres. gitleaks finds the
 secrets, and this module replaces them. ``scrub`` takes the captured bytes of
 every file of one trace and returns the ``SourceFile`` values that
-``claude_code.parse`` reads:
+a harness parser such as ``claude_code.parse`` reads:
 
 1. Decode each line as a JSON object, and remove every NUL character from its
    strings and keys. Postgres JSONB rejects ``\\u0000`` in a string.
@@ -38,7 +38,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from agent_traces.claude_code import SourceFile
+from agent_traces.trace import SourceFile
 
 SCRUB_STAGE = "scrub"
 

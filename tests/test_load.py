@@ -10,9 +10,10 @@ from typing import Any
 import psycopg
 import pytest
 
-from agent_traces.claude_code import PARSER_VERSION, SourceFile, parse
+from agent_traces.claude_code import PARSER_VERSION, parse
 from agent_traces.load import PARSE_STAGE, load_trace, needs_stage
 from agent_traces.scrub import SCRUB_STAGE
+from agent_traces.trace import SourceFile
 from support import FIXTURE_NAMES, profile, read_fixture, scrub_fixture
 
 TABLES = (

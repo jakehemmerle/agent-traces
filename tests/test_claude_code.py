@@ -7,12 +7,12 @@ import pytest
 
 from agent_traces.claude_code import (
     MalformedTrace,
-    SourceFile,
     UnknownBlockType,
     UnknownLineType,
     UnsupportedHarnessVersion,
     parse,
 )
+from agent_traces.trace import SourceFile
 from support import FIXTURE_NAMES, read_fixture
 
 MESSAGE_LINES = ("user", "assistant", "system", "attachment")
