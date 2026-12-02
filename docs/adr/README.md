@@ -11,3 +11,4 @@ Files are named `NNNN-kebab-title.md`. Numbers are never reused. Each record has
 | [0003](0003-raw-collection.md) | Raw collection | accepted |
 | [0004](0004-orchestration-and-environments.md) | Orchestration and environments | accepted |
 | [0005](0005-test-database.md) | Test database | proposed |
+| [0006](0006-inventory-format.md) | Inventory format and discovery | proposed |
