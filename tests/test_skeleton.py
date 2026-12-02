@@ -140,8 +140,9 @@ def test_links_still_resolve(session: Path, tmp_path: Path) -> None:
     assert main[2]["message"]["content"][0]["tool_use_id"] == tool_use["id"]
     assert tool_use["id"].startswith("toolu_")
     assert sub[0]["sessionId"] == main[0]["sessionId"]
-    # The tool result names the subagent by its agent id, under a placeholder key.
-    assert sub[0]["agentId"] in main[2]["toolUseResult"].values()
+    # The tool result names the subagent under its real key, and loses its other keys.
+    assert main[2]["toolUseResult"]["agentId"] == sub[0]["agentId"]
+    assert "stdout" not in main[2]["toolUseResult"]
     assert len({line["uuid"] for line in main + sub}) == 4
 
 

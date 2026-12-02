@@ -170,7 +170,7 @@ class _File:
     boundaries: list[tuple[int, str | None, str | None]] = field(default_factory=list)
     # parent uuid -> line_no of each compact summary
     summaries: dict[str, int] = field(default_factory=dict)
-    # top-level string in a tool result's toolUseResult -> that result's call id
+    # agentId in a tool result's toolUseResult -> that result's call id
     named: dict[str, str] = field(default_factory=dict)
     agent_ids: set[str] = field(default_factory=set)
 
@@ -266,13 +266,10 @@ def _user(f: _File, line_no: int, line: Line) -> None:
                 _Block(Role.USER, text_kind if kind is Kind.TEXT else kind, _block_text(block))
             )
     f.add_line(line_no, line, blocks or [_Block(Role.USER, Kind.EMPTY)])
-    # The real key is toolUseResult.agentId. Fixtures replace key names, so match
-    # any top-level string value and let the trace pick the subagent ids.
-    named = line.get("toolUseResult")
-    if isinstance(named, dict) and len(result_ids) == 1:
-        for value in named.values():
-            if isinstance(value, str):
-                f.named.setdefault(value, result_ids[0])
+    result = line.get("toolUseResult")
+    agent_id = result.get("agentId") if isinstance(result, dict) else None
+    if isinstance(agent_id, str) and len(result_ids) == 1:
+        f.named.setdefault(agent_id, result_ids[0])
 
 
 def _assistant(f: _File, line_no: int, line: Line) -> None:

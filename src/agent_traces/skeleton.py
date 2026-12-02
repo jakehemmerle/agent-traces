@@ -354,7 +354,8 @@ LINE: dict[str, Rule] = {
     "stopReason": OPAQUE,
     "summary": OPAQUE,
     "thread": OPAQUE,
-    "toolUseResult": OPAQUE,
+    # The result of a spawn call names its subagent. A parser needs that key.
+    "toolUseResult": {"agentId": ID},
     "totalAPIDuration": OPAQUE,
     "totalAPIDurationWithoutRetries": OPAQUE,
     "totalCostUSD": OPAQUE,
