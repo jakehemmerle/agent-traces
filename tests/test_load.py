@@ -12,7 +12,8 @@ import pytest
 
 from agent_traces.claude_code import PARSER_VERSION, SourceFile, parse
 from agent_traces.load import PARSE_STAGE, load_trace, needs_stage
-from support import FIXTURE_NAMES, profile, read_fixture
+from agent_traces.scrub import SCRUB_STAGE
+from support import FIXTURE_NAMES, profile, read_fixture, scrub_fixture
 
 TABLES = (
     "raw_files",
@@ -29,7 +30,7 @@ TABLES = (
 
 
 def _load(db: psycopg.Connection, name: str, parser_version: str = PARSER_VERSION) -> list[Any]:
-    sources = read_fixture(name)
+    sources = scrub_fixture(name).files
     load_trace(db, parse(sources, parser_version))
     db.commit()
     return sources
@@ -261,18 +262,33 @@ def test_a_higher_parser_version_replaces_the_rows(db: psycopg.Connection) -> No
     assert target == ("fail", "Agent", "2")
 
 
-def test_ledger_marks_each_file_parsed_at_its_version(db: psycopg.Connection) -> None:
-    sources = read_fixture("compaction")
+def test_ledger_marks_each_file_scrubbed_and_parsed_at_its_versions(
+    db: psycopg.Connection,
+) -> None:
+    sources = scrub_fixture("compaction").files
+    scrubbed = scrub_fixture("compaction").stage_version
     captures = [(s.device_id, s.capture_id) for s in sources]
     assert all(needs_stage(db, *c, PARSE_STAGE, PARSER_VERSION) for c in captures)
 
     _load(db, "compaction")
 
     assert not any(needs_stage(db, *c, PARSE_STAGE, PARSER_VERSION) for c in captures)
+    assert not any(needs_stage(db, *c, SCRUB_STAGE, scrubbed) for c in captures)
     assert all(needs_stage(db, *c, PARSE_STAGE, "2") for c in captures)
-    assert all(needs_stage(db, *c, "scrub", PARSER_VERSION) for c in captures)
+    assert all(needs_stage(db, *c, SCRUB_STAGE, scrubbed + "-changed") for c in captures)
+    assert all(needs_stage(db, *c, SCRUB_STAGE, PARSER_VERSION) for c in captures)
 
     _load(db, "compaction", parser_version="2")
 
     assert not any(needs_stage(db, *c, PARSE_STAGE, "2") for c in captures)
-    assert _one(db, "SELECT count(*) FROM ledger") == 2 * len(sources)
+    assert _one(db, "SELECT count(*) FROM ledger") == 3 * len(sources)
+    per_stage = "SELECT count(*) FROM ledger WHERE stage = %s AND stage_version = %s"
+    assert _one(db, per_stage, [SCRUB_STAGE, scrubbed]) == len(sources)
+
+
+def test_loader_refuses_unscrubbed_files(db: psycopg.Connection) -> None:
+    with pytest.raises(ValueError, match="not scrubbed"):
+        load_trace(db, parse(read_fixture("fork")))
+    db.rollback()
+
+    assert _snapshot(db) == {table: [] for table in TABLES}

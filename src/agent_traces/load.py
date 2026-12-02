@@ -2,15 +2,18 @@
 
 ``load_trace`` writes one trace in one transaction:
 
-1. The raw files and their lines. These are keyed by content, so a second load
-   adds nothing.
+1. The raw files and their scrubbed lines. These are keyed by content. A line
+   that is already loaded gets the new scrubbed text, so a re-scrub with new
+   rules replaces what an older scrub loaded.
 2. The trace's sessions. It deletes every session of the trace, which cascades
    to their rows, and inserts the parsed rows. The event keys come back the
    same, so annotations and extracted labels still resolve.
 3. The ``traces`` row with its counts.
-4. One ledger row per file for the stage ``parse`` at the parser's version.
+4. Two ledger rows per file: the stage ``scrub`` at the version that scrubbed
+   its lines, and the stage ``parse`` at the parser's version.
 
 Loading the same trace twice leaves every table as it was after the first load.
+The loader refuses a file that the scrub stage did not produce.
 """
 
 from collections.abc import Iterable, Sequence
@@ -22,6 +25,7 @@ from psycopg.types.json import Jsonb
 
 from agent_traces.claude_code import ParsedTrace
 from agent_traces.rows import NormalizedRow
+from agent_traces.scrub import SCRUB_STAGE
 
 PARSE_STAGE = "parse"
 
@@ -46,6 +50,9 @@ def _insert(conn: psycopg.Connection, rows: Sequence[NormalizedRow]) -> None:
 
 def load_trace(conn: psycopg.Connection, parsed: ParsedTrace) -> None:
     """Write ``parsed`` in one transaction, replacing the trace's earlier rows."""
+    unscrubbed = [f.path for f in parsed.files if f.scrub_version is None]
+    if unscrubbed:
+        raise ValueError(f"refusing to load files that are not scrubbed: {unscrubbed}")
     trace = parsed.trace
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
@@ -71,7 +78,8 @@ def load_trace(conn: psycopg.Connection, parsed: ParsedTrace) -> None:
         cur.executemany(
             """
             INSERT INTO raw_events (source_sha256, line_no, event) VALUES (%s, %s, %s)
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (source_sha256, line_no) DO UPDATE SET event = excluded.event
+            WHERE raw_events.event IS DISTINCT FROM excluded.event
             """,
             [(f.sha256, n, Jsonb(line)) for f in parsed.files for n, line in enumerate(f.lines, 1)],
         )
@@ -113,7 +121,14 @@ def load_trace(conn: psycopg.Connection, parsed: ParsedTrace) -> None:
             VALUES (%s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             """,
-            [(f.device_id, f.capture_id, PARSE_STAGE, parsed.parser_version) for f in parsed.files],
+            [
+                (f.device_id, f.capture_id, stage, version)
+                for f in parsed.files
+                for stage, version in (
+                    (SCRUB_STAGE, f.scrub_version),
+                    (PARSE_STAGE, parsed.parser_version),
+                )
+            ],
         )
 
 

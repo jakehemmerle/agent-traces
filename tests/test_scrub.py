@@ -15,9 +15,11 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 
 from agent_traces.claude_code import parse
+from agent_traces.load import load_trace
 from agent_traces.scrub import CONFIG, Capture, ScrubbedTrace, ScrubError, scrub, stage_version
 from support import FIXTURE_NAMES, capture, jsonl, read_fixture, scrub_fixture
 
@@ -316,3 +318,67 @@ def test_stage_version_names_gitleaks_and_the_configuration(tmp_path: Path) -> N
     assert f"+gitleaks-{installed}+" in stage_version()
     assert stage_version(config=other) != stage_version()
     assert scrub_fixture("fork").stage_version == stage_version()
+
+
+def _dump(db: psycopg.Connection) -> str:
+    """Return a text dump of every table in the test database."""
+    db.commit()
+    result = subprocess.run(
+        ["pg_dump", "--data-only", "--dbname", db.info.dsn],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _dump_leaks(dump: str) -> list[str]:
+    return [n[:8] for n in NEEDLES if n in dump]
+
+
+def _scrub_and_load(db: psycopg.Connection, captures: list[Capture], **options: Any) -> None:
+    load_trace(db, parse(scrub(captures, **options).files))
+    db.commit()
+
+
+def test_no_planted_secret_reaches_any_table(db: psycopg.Connection) -> None:
+    _scrub_and_load(db, planted_captures())
+    dump = _dump(db)
+
+    for table in ("raw_events", "messages", "tool_calls"):
+        assert f"COPY public.{table} " in dump
+    assert "[REDACTED:private-key]" in dump
+    assert _dump_leaks(dump) == []
+
+
+def test_a_string_with_nul_loads_after_scrubbing(db: psycopg.Connection) -> None:
+    main, sub = (copy.deepcopy(list(s.lines)) for s in read_fixture("subagent"))
+    _string_result(main)["content"] = "before\x00after"
+    paths = [s.relative_path.decode() for s in read_fixture("subagent")]
+
+    _scrub_and_load(db, [capture(paths[0], jsonl(main)), capture(paths[1], jsonl(sub))])
+
+    found = db.execute("SELECT count(*) FROM tool_calls WHERE result_text = 'beforeafter'")
+    assert found.fetchone() == (1,)
+
+
+def test_a_rescrub_replaces_a_loaded_event(db: psycopg.Connection, tmp_path: Path) -> None:
+    weak = tmp_path / "weak.toml"
+    weak.write_text(
+        '[extend]\nuseDefault = true\ndisabledRules = ["generic-api-key", "github-pat"]\n'
+    )
+    captures = planted_captures()
+    _scrub_and_load(db, captures, config=weak)
+    assert _dump_leaks(_dump(db)) == [SECRETS["github-pat"][:8], KEY_ONLY[:8]]
+
+    _scrub_and_load(db, captures)
+
+    assert _dump_leaks(_dump(db)) == []
+    blob = """
+        SELECT count(*) FROM raw_events
+        WHERE event->>'type' = 'api-request-blob' AND event::text LIKE '%[REDACTED:github-pat]%'
+    """
+    assert db.execute(blob).fetchone() == (1,)
+    versions = db.execute("SELECT DISTINCT stage_version FROM ledger WHERE stage = 'scrub'")
+    assert {v for (v,) in versions} == {stage_version(config=weak), stage_version()}
