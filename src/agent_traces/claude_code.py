@@ -50,6 +50,17 @@ from agent_traces.trace import Line, ParsedTrace, SourceFile
 PARSER_VERSION = "1"
 HARNESS = "claude-code"
 
+# The raw archive's names for the Claude Code projects tree, from the source
+# catalog of the archive's client (agent-traces/catalog.go in the ws
+# repository). Relative paths start below ~/.claude/projects.
+ARCHIVE_HARNESS = "claude"
+ARCHIVE_ROOT = "claude-projects"
+
+# A trace's files under that root, as a POSIX regular expression that also
+# runs in Postgres. Group 1 is the session id, which names the trace.
+_UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+SESSION_PATH = rf"^[^/]+/({_UUID})(\.jsonl|/subagents/agent-[^/]+\.jsonl)$"
+
 # Harness versions, as "major.minor", whose format this parser knows.
 SUPPORTED_VERSIONS = frozenset({"2.1"})
 

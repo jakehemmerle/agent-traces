@@ -25,6 +25,18 @@ nix develop -c uv run alembic upgrade head
 
 To undo every migration, run `alembic downgrade base` the same way.
 
+## Run the flow
+
+The command `agent_traces.run` processes an archive once. It reads the new inventories from the object store, then scrubs, parses, and loads each Claude Code trace that needs it. [ADR 0006](docs/adr/0006-inventory-format.md) describes the inventories and the rules that choose a trace.
+
+```sh
+export OBJECT_STORE_URL='s3://BUCKET'   # or a local directory path
+export DATABASE_URL='postgresql://USER@HOST/DATABASE'
+nix develop -c uv run python -m agent_traces.run
+```
+
+The command prints a JSON summary: inventories read, captures discovered, traces processed, traces skipped, and failures by error class. It exits with 1 if any trace failed. A failed trace gets no ledger row, so the next run tries it again.
+
 ## Make a Claude Code fixture
 
 The directories under `tests/fixtures/claude-code/` hold content-free copies of real Claude Code sessions. The module `agent_traces.skeleton` makes them. It keeps the line types, the content block types, the links between lines and files, the token counts, and the time between lines. It replaces text, paths, names, and tool inputs with placeholders such as `str-00042`, and it replaces each id with a fake id of the same shape.
