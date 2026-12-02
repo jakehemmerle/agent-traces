@@ -1,6 +1,7 @@
 """Helpers and seed data for the tests that run against a migrated database."""
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from agent_traces.claude_code import HARNESS, SourceFile
 from agent_traces.rows import (
     Compaction,
     Message,
@@ -25,6 +27,9 @@ from agent_traces.rows import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = REPO_ROOT / "tests" / "fixtures" / "claude-code"
+FIXTURE_NAMES = ("compaction", "fork", "subagent")
+FIXTURE_DEVICE = "test-device"
 
 
 def database_url(server_url: str, dbname: str) -> str:
@@ -281,3 +286,39 @@ def seed(conn: psycopg.Connection) -> int:
     conn.commit()
     assert row is not None
     return row[0]
+
+
+def read_fixture(name: str) -> list[SourceFile]:
+    """Read a Claude Code fixture as parser input, top-level file first.
+
+    The archive will supply device_id, source_id and capture_id. Here device_id
+    is a constant, source_id is the SHA-256 of the relative path, and capture_id
+    is the SHA-256 of source_id and the payload hash.
+    """
+    root = FIXTURES / name
+    paths = sorted(root.rglob("*.jsonl"), key=lambda p: (p.parent.name == "subagents", p))
+    sources = []
+    for path in paths:
+        data = path.read_bytes()
+        relative = path.relative_to(root).as_posix()
+        source_id = sha(relative)
+        payload = hashlib.sha256(data).hexdigest()
+        text = data.decode().removesuffix("\n")
+        sources.append(
+            SourceFile(
+                device_id=FIXTURE_DEVICE,
+                capture_id=sha(source_id + payload),
+                source_id=source_id,
+                harness=HARNESS,
+                relative_path=relative.encode(),
+                sha256=payload,
+                byte_length=len(data),
+                lines=tuple(json.loads(line) for line in text.split("\n")),
+            )
+        )
+    return sources
+
+
+def profile(name: str) -> dict:
+    """Return a fixture's committed profile.json."""
+    return json.loads((FIXTURES / name / "profile.json").read_text())
