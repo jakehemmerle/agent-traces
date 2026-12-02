@@ -115,7 +115,7 @@ def _timestamps(value: Any) -> list[str]:
 
 
 def test_fixtures_exist() -> None:
-    assert [p.name for p in FIXTURE_DIRS] == ["fork", "subagent"]
+    assert [p.name for p in FIXTURE_DIRS] == ["compaction", "fork", "subagent"]
 
 
 @pytest.mark.parametrize("fixture", FIXTURE_DIRS, ids=lambda p: p.name)
