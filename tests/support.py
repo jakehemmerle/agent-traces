@@ -98,7 +98,14 @@ def parent_rows(parser_version: str = "1") -> list[NormalizedRow]:
     """Rows a parser returns for the parent session, in insertion order."""
     key = {"source_sha256": PARENT_SHA, "parser_version": parser_version}
     return [
-        Session(**key, line_no=1, block_index=0, session_id=PARENT, harness="claude-code"),
+        Session(
+            **key,
+            line_no=1,
+            block_index=0,
+            session_id=PARENT,
+            trace_id=PARENT,
+            harness="claude-code",
+        ),
         Message(
             **key,
             line_no=1,
@@ -184,6 +191,7 @@ def child_rows(parser_version: str = "1") -> list[NormalizedRow]:
             line_no=1,
             block_index=0,
             session_id=CHILD,
+            trace_id=PARENT,
             harness="claude-code",
             parent_session_id=PARENT,
             parent_tool_call_id=SPAWN_CALL,

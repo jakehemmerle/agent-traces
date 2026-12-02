@@ -99,7 +99,8 @@ def _same_event_key_other_values(row: NormalizedRow) -> NormalizedRow:
     """Copy ``row`` with its event key kept and the values of its other columns changed."""
     changes: dict[str, object] = {"parser_version": "other"}
     if isinstance(row, Session):
-        changes |= {"session_id": session_id(DEVICE, sha("other")), "harness": "codex"}
+        other = session_id(DEVICE, sha("other"))
+        changes |= {"session_id": other, "trace_id": other, "harness": "codex"}
     elif isinstance(row, Message):
         changes |= {"ordinal": 99, "role": "tool", "kind": "other", "content": "other"}
     elif isinstance(row, ToolCall):
@@ -176,8 +177,9 @@ def test_every_normalized_row_resolves_to_a_raw_event(
     existing = next(row for row in parent_rows() if type(row) is row_type)
     if isinstance(existing, Session):
         # One capture holds one session, so a second session needs a new capture.
+        other = session_id(DEVICE, sha("x"))
         unknown = replace(
-            existing, source_sha256=sha("unarchived"), session_id=session_id(DEVICE, sha("x"))
+            existing, source_sha256=sha("unarchived"), session_id=other, trace_id=other
         )
     else:
         unknown = _same_event_key_other_values(replace(existing, line_no=99))
@@ -299,6 +301,7 @@ def test_sessions_form_a_tree(db: psycopg.Connection) -> None:
             block_index=0,
             parser_version="1",
             session_id=grandchild,
+            trace_id=PARENT,
             harness="claude-code",
             parent_session_id=CHILD,
         ),
@@ -367,6 +370,55 @@ def test_session_parent_links_are_checked(
     params = {"parent": PARENT, "child": CHILD, "missing": f"{DEVICE}/{sha('missing')}"}
 
     assert_rejected(db, error, lambda conn: conn.execute(change, params))
+
+
+def test_sessions_of_a_trace_are_one_lookup(db: psycopg.Connection) -> None:
+    seed(db)
+
+    sessions = db.execute(
+        "SELECT session_id FROM sessions WHERE trace_id = %s ORDER BY session_id = %s DESC",
+        [PARENT, PARENT],
+    ).fetchall()
+    assert sessions == [(PARENT,), (CHILD,)]
+
+
+NEW_TRACE = """
+    INSERT INTO traces
+        (trace_id, session_count, message_count, tool_call_count, tool_error_count,
+         compaction_count)
+    VALUES (%(child)s, 1, 0, 0, 0, 0)
+"""
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        (
+            ["UPDATE sessions SET trace_id = %(child)s WHERE session_id = %(parent)s"],
+            errors.CheckViolation,
+        ),
+        (
+            [NEW_TRACE, "UPDATE sessions SET trace_id = %(child)s WHERE session_id = %(child)s"],
+            errors.ForeignKeyViolation,
+        ),
+        (
+            ["UPDATE sessions SET trace_id = %(missing)s WHERE session_id = %(child)s"],
+            errors.ForeignKeyViolation,
+        ),
+    ],
+    ids=["root-in-another-trace", "child-outside-parent-trace", "unknown-trace"],
+)
+def test_session_trace_links_are_checked(
+    db: psycopg.Connection, changes: list[str], error: type[psycopg.Error]
+) -> None:
+    seed(db)
+    params = {"parent": PARENT, "child": CHILD, "missing": f"{DEVICE}/{sha('missing')}"}
+
+    def change(conn: psycopg.Connection) -> None:
+        for statement in changes:
+            conn.execute(statement, params)
+
+    assert_rejected(db, error, change)
 
 
 def test_child_session_names_the_tool_call_that_started_it(db: psycopg.Connection) -> None:

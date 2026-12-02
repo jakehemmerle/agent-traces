@@ -1,9 +1,8 @@
 """Rows that a parser returns, one type per normalized table.
 
 These are plain frozen dataclasses with no database dependency. Field names
-equal the column names in the migration
-``agent_traces/migrations/versions/0001_canonical_schema.py``, and a test checks
-that the two agree.
+equal the column names that the migrations in ``agent_traces/migrations/versions/``
+create, and a test checks that the two agree.
 
 Every row carries ``parser_version`` and the event key: ``source_sha256`` (the
 capture's payload hash), ``line_no`` (1-based line in the capture), and
@@ -13,6 +12,7 @@ from the whole line).
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import ClassVar
 
 type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
@@ -21,6 +21,31 @@ type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
 def session_id(device_id: str, source_id: str) -> str:
     """Return the stable id of the session file ``source_id`` on ``device_id``."""
     return f"{device_id}/{source_id}"
+
+
+class Role(StrEnum):
+    """Who a message comes from. Every parser maps its format onto these values."""
+
+    USER = "user"
+    ASSISTANT = "assistant"
+    SYSTEM = "system"
+    TOOL = "tool"
+
+
+class Kind(StrEnum):
+    """What a message holds. Every parser maps its format onto these values."""
+
+    TEXT = "text"
+    THINKING = "thinking"
+    IMAGE = "image"
+    DOCUMENT = "document"
+    TOOL_USE = "tool_use"
+    TOOL_RESULT = "tool_result"
+    ATTACHMENT = "attachment"
+    EVENT = "event"
+    COMPACT_BOUNDARY = "compact_boundary"
+    COMPACT_SUMMARY = "compact_summary"
+    EMPTY = "empty"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -38,6 +63,7 @@ class Session(NormalizedRow):
     table: ClassVar[str] = "sessions"
 
     session_id: str
+    trace_id: str
     harness: str
     harness_version: str | None = None
     parent_session_id: str | None = None
@@ -100,6 +126,21 @@ class Compaction(NormalizedRow):
     trigger: str | None = None
     summary_line_no: int | None = None
     summary_block_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Trace:
+    """The ``traces`` row for one root session and its descendants.
+
+    It has no event key, and the database generates ``sample_key``.
+    """
+
+    trace_id: str
+    session_count: int
+    message_count: int
+    tool_call_count: int
+    tool_error_count: int
+    compaction_count: int
 
 
 ROW_TYPES: tuple[type[NormalizedRow], ...] = (Session, Message, ToolCall, Usage, Compaction)
