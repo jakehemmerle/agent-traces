@@ -24,8 +24,10 @@ A smoke test on Incus 7.7 measured a throwaway bucket on a ZFS pool on 2026-12-0
 - A paged listing of 2,500 keys returned all 2,500 keys.
 - A conditional write to an existing key returned 412.
 - A 1 GiB multipart upload took 92 s and matched by SHA-256. The memory of `incusd` stayed at 206 MB.
-- A request to a bucket that is not mounted took 25 to 29 s.
+- A request to a bucket with no other request in flight took 25 to 29 s on the ZFS pool. The same request to a bucket on the NVMe `dir` pool took 8 to 10 ms.
 - A request while another request was in flight took 8 to 10 ms. Under that condition, 2,500 objects of 1 KiB uploaded in 6.4 s with 32 parallel transfers.
+
+The 25 s come from the scrub, not from the bucket. On each such request Incus runs `zfs set` on the bucket's dataset and mounts it. That write waits for the pool to commit. During the scrub each commit took about 8 s. The request time on an idle pool is not measured yet.
 
 A pool on an encrypted dataset whose key is not loaded still reports as ready. The smoke test did not cover that case.
 
@@ -48,7 +50,7 @@ We will copy the archive into an S3 bucket on `gpu` and keep the ZFS dataset as 
 - The later stages read inventory objects in sequence to find new captures. They never list the bucket.
 - The parse stages take the newest capture of each `source_id`. The scrub stage runs before them. The bucket stays unscrubbed.
 
-The S3 server is the Incus native storage bucket. The mirror stage and every stage that fetches objects must issue requests in parallel batches, because a request to an unmounted bucket costs 25 to 29 s.
+The S3 server is the Incus native storage bucket.
 
 The first copy covers the Claude Code and Codex sources. The rest of the archive follows after that copy is verified by SHA-256.
 
@@ -58,7 +60,7 @@ The first copy covers the Claude Code and Codex sources. The rest of the archive
 - A fault in the bucket cannot lose raw data, because the ZFS original remains.
 - Raw data uses about twice the space. Incus native buckets also write one metadata file per object.
 - The inventory removes the need to list, so the cost of a listing over millions of keys does not matter. The inventory also works unchanged on Azure Blob.
-- Code that fetches one object, works, and then fetches the next pays the mount cost on every request. If that cost becomes a problem, another S3 server can replace the native bucket without a change to application code, because the application sees only a URL and a key.
+- While the monthly scrub runs, the first request of a batch can take tens of seconds, and creating a pool, a bucket, or a volume takes minutes. Overlapping requests share one mount and stay fast. If the cost becomes a problem, another S3 server can replace the native bucket without a change to application code, because the application sees only a URL and a key.
 - A capture reaches the application one mirror run after the receiver commits it.
 - The mirror job lives in this repository, so the `app` container can read the unscrubbed dataset. The read-only mount is the guard against changes to the original.
 - On Azure no shared filesystem exists. The receiver must write to Blob itself there, or a mirror must run beside the receiver.
