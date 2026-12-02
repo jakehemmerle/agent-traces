@@ -1,5 +1,6 @@
 """Helpers and seed data for the tests that run against a migrated database."""
 
+import base64
 import functools
 import hashlib
 import json
@@ -8,16 +9,19 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import fields
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+import obstore
 import psycopg
 import pytest
+from obstore.store import LocalStore
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from agent_traces import inventory
 from agent_traces.claude_code import HARNESS
 from agent_traces.rows import (
     Compaction,
@@ -406,3 +410,120 @@ def scrub_fixture(name: str) -> ScrubbedTrace:
 def profile(name: str) -> dict:
     """Return a fixture's committed profile.json."""
     return json.loads((FIXTURES / name / "profile.json").read_text())
+
+
+# The archive's names for the Claude Code projects tree, from the source
+# catalog in the ws repository (agent-traces/catalog.go).
+CLAUDE_HARNESS = "claude"
+CLAUDE_ROOT = "claude-projects"
+
+
+def go_time(moment: datetime) -> str:
+    """Format ``moment`` the way Go's time.RFC3339Nano does in UTC, trailing zeros trimmed."""
+    moment = moment.astimezone(UTC)
+    fraction = f"{moment.microsecond:06d}".rstrip("0")
+    return moment.strftime("%Y-%m-%dT%H:%M:%S") + (f".{fraction}" if fraction else "") + "Z"
+
+
+def receiver_manifest(
+    device_id: str, harness: str, root_id: str, relative_path: bytes, data: bytes, ended: datetime
+) -> bytes:
+    """Return the manifest.json that the receiver commits for one capture.
+
+    The receiver writes ``json.Marshal(Receipt{...})``: compact JSON with the
+    fields in struct order (``protocol.go`` in the ws repository). stat_before
+    and stat_after hold the client's stat record as a JSON string.
+    """
+    payload_sha256 = hashlib.sha256(data).hexdigest()
+    source = inventory.source_id(harness, root_id, relative_path)
+    stat = json.dumps(
+        {
+            "device": 16777230,
+            "inode": 4242,
+            "mode": 420,
+            "size": len(data),
+            "mtime": go_time(ended),
+            "ctime": go_time(ended),
+        },
+        separators=(",", ":"),
+    )
+    receipt = {
+        "device": device_id,
+        "capture_id": inventory.capture_id(source, payload_sha256),
+        "declaration": {
+            "source_id": source,
+            "length": len(data),
+            "sha256": payload_sha256,
+            "harness": harness,
+            "root_id": root_id,
+            "relative_path_base64": base64.b64encode(relative_path).decode(),
+            "absolute_path_base64": base64.b64encode(b"/home/user/root/" + relative_path).decode(),
+            "capture_method": "best-effort-regular-file",
+            "capture_started": go_time(ended - timedelta(milliseconds=3)),
+            "capture_ended": go_time(ended),
+            "campaign_id": "00000000-0000-4000-8000-00000000c0de",
+            "stat_before": stat,
+            "stat_after": stat,
+        },
+    }
+    return json.dumps(receipt, separators=(",", ":")).encode()
+
+
+class Archive:
+    """A raw archive in a local directory, read through obstore like the bucket.
+
+    ``add`` commits one capture the way the receiver does: a payload and a
+    manifest under ``raw/``. ``publish`` writes the next inventory with the
+    package's own writer, naming every capture added since the last one.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.store = LocalStore(root, mkdir=True)
+        self.sequence = 0
+        self.pending: list[inventory.Entry] = []
+        self.clock = datetime(2026, 12, 1, 4, 0, tzinfo=UTC)
+
+    def add(
+        self,
+        device_id: str,
+        relative_path: str,
+        data: bytes,
+        *,
+        harness: str = CLAUDE_HARNESS,
+        root_id: str = CLAUDE_ROOT,
+        ended: datetime | None = None,
+        payload: bool = True,
+    ) -> inventory.Entry:
+        """Commit one capture. With ``payload=False`` the payload object is left out."""
+        if ended is None:
+            self.clock += timedelta(seconds=1)
+            ended = self.clock
+        manifest = receiver_manifest(
+            device_id, harness, root_id, relative_path.encode(), data, ended
+        )
+        entry = inventory.entry_from_manifest(manifest)
+        ids = (entry.device_id, entry.source_id, entry.capture_id)
+        obstore.put(self.store, inventory.manifest_key(*ids), manifest)
+        if payload:
+            obstore.put(self.store, entry.key, data)
+        self.pending.append(entry)
+        return entry
+
+    def add_fixture(self, name: str, device_id: str) -> list[inventory.Entry]:
+        """Commit every file of a Claude Code fixture under ``device_id``.
+
+        A fixture holds ``projects/<project>/...``. The archive's root is the
+        projects directory, so the relative path drops ``projects/``.
+        """
+        return [
+            self.add(device_id, c.path.removeprefix("projects/"), c.data)
+            for c in fixture_captures(name)
+        ]
+
+    def publish(self, sequence: int | None = None) -> int:
+        """Write the pending captures as inventory ``sequence``, by default the next one."""
+        self.sequence = self.sequence + 1 if sequence is None else sequence
+        inventory.write(self.store, self.sequence, self.pending)
+        self.pending = []
+        return self.sequence
