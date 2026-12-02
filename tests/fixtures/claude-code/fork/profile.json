@@ -1,0 +1,70 @@
+{
+  "files": {
+    "projects/project-1/00000000-0000-4000-8000-000000000001.jsonl": {
+      "agent_ids": 0,
+      "api_responses": 19,
+      "api_responses_split": 17,
+      "api_responses_split_same_usage": 17,
+      "block_types": {
+        "api-request-blob": {
+          "<string>": 3,
+          "text": 7,
+          "thinking": 4,
+          "tool_result": 14,
+          "tool_use": 14
+        },
+        "assistant": {
+          "text": 4,
+          "thinking": 15,
+          "tool_use": 23
+        },
+        "user": {
+          "<string>": 4,
+          "tool_result": 23
+        }
+      },
+      "blocks_per_assistant_line": {
+        "1": 42
+      },
+      "compact_boundaries": 0,
+      "compact_summaries": 0,
+      "error_results": 2,
+      "fork_markers": 55,
+      "line_types": {
+        "agent-name": 8,
+        "api-request": 9,
+        "api-request-blob": 19,
+        "api-request-shape": 2,
+        "assistant": 42,
+        "atis-latch": 8,
+        "attachment": 18,
+        "cost-state": 1,
+        "custom-title": 10,
+        "last-prompt": 7,
+        "mode": 6,
+        "queue-operation": 6,
+        "system": 3,
+        "tools-used": 3,
+        "user": 27
+      },
+      "lines": 169,
+      "message_parents": {
+        "assistant": 40,
+        "attachment": 8,
+        "system": 2,
+        "user": 18
+      },
+      "parent_links": {
+        "earlier": 89,
+        "null": 1
+      },
+      "session_ids": 1,
+      "tool_results": 37,
+      "tool_results_paired": 37,
+      "tool_use_ids_repeated": 14,
+      "tool_uses": 37
+    }
+  },
+  "session_ids": 1,
+  "subagent_files_named_in_main_file": 0
+}
