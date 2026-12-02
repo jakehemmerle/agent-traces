@@ -1,0 +1,275 @@
+"""Helpers and seed data for the tests that run against a migrated database."""
+
+import hashlib
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Iterable
+from dataclasses import fields
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.types.json import Jsonb
+
+from agent_traces.rows import (
+    Compaction,
+    Message,
+    NormalizedRow,
+    Session,
+    ToolCall,
+    Usage,
+    session_id,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def database_url(server_url: str, dbname: str) -> str:
+    """Return ``server_url`` with its database name replaced by ``dbname``."""
+    return urlunsplit(urlsplit(server_url)._replace(path=f"/{dbname}"))
+
+
+def alembic(url: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the Alembic command line against ``url`` the way a deployment does."""
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=REPO_ROOT,
+        env={**os.environ, "DATABASE_URL": url},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        pytest.fail(f"alembic {' '.join(args)} failed:\n{result.stderr}", pytrace=False)
+    return result
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def insert(conn: psycopg.Connection, row: NormalizedRow) -> None:
+    """Insert ``row`` into its table, one column per dataclass field."""
+    values = {}
+    for field in fields(row):
+        value = getattr(row, field.name)
+        values[field.name] = Jsonb(value) if isinstance(value, dict | list) else value
+    conn.execute(
+        sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+            sql.Identifier(row.table),
+            sql.SQL(", ").join(map(sql.Identifier, values)),
+            sql.SQL(", ").join(sql.Placeholder() * len(values)),
+        ),
+        list(values.values()),
+    )
+
+
+def assert_rejected(
+    conn: psycopg.Connection,
+    error: type[psycopg.Error],
+    change: Callable[[psycopg.Connection], object],
+) -> None:
+    """Assert that Postgres rejects ``change`` by the time it commits.
+
+    Deferred constraints fail at commit, immediate ones at the statement, so the
+    check commits inside the ``raises`` block.
+    """
+    with pytest.raises(error):
+        change(conn)
+        conn.commit()
+    conn.rollback()
+
+
+DEVICE = "mbp"
+PARENT_SOURCE = sha("claude-code/projects/demo/parent.jsonl")
+CHILD_SOURCE = sha("claude-code/projects/demo/parent/subagents/agent-1.jsonl")
+PARENT_SHA = sha("parent capture 1")
+CHILD_SHA = sha("child capture 1")
+PARENT = session_id(DEVICE, PARENT_SOURCE)
+CHILD = session_id(DEVICE, CHILD_SOURCE)
+RAW_LINES = {PARENT_SHA: 4, CHILD_SHA: 2}
+SPAWN_CALL = "toolu_spawn"
+
+
+def parent_rows(parser_version: str = "1") -> list[NormalizedRow]:
+    """Rows a parser returns for the parent session, in insertion order."""
+    key = {"source_sha256": PARENT_SHA, "parser_version": parser_version}
+    return [
+        Session(**key, line_no=1, block_index=0, session_id=PARENT, harness="claude-code"),
+        Message(
+            **key,
+            line_no=1,
+            block_index=0,
+            session_id=PARENT,
+            ordinal=0,
+            role="user",
+            kind="text",
+            is_copied_context=False,
+            content="Fix the failing test.",
+        ),
+        Message(
+            **key,
+            line_no=2,
+            block_index=0,
+            session_id=PARENT,
+            ordinal=1,
+            parent_line_no=1,
+            parent_block_index=0,
+            role="assistant",
+            kind="text",
+            is_copied_context=False,
+            model="model-a",
+            content="I will ask a subagent.",
+        ),
+        ToolCall(
+            **key,
+            line_no=2,
+            block_index=1,
+            session_id=PARENT,
+            call_id=SPAWN_CALL,
+            name="Task",
+            arguments={"prompt": "Find the failing test."},
+            result_text="Found it.",
+            is_error=False,
+        ),
+        Usage(**key, line_no=2, block_index=0, input_tokens=120, output_tokens=30),
+        Message(
+            **key,
+            line_no=3,
+            block_index=0,
+            session_id=PARENT,
+            ordinal=2,
+            parent_line_no=2,
+            parent_block_index=0,
+            role="system",
+            kind="compact_boundary",
+            is_copied_context=False,
+        ),
+        Message(
+            **key,
+            line_no=4,
+            block_index=0,
+            session_id=PARENT,
+            ordinal=3,
+            parent_line_no=3,
+            parent_block_index=0,
+            role="user",
+            kind="summary",
+            is_copied_context=False,
+            content="Summary of the work so far.",
+        ),
+        Compaction(
+            **key,
+            line_no=3,
+            block_index=0,
+            session_id=PARENT,
+            trigger="auto",
+            boundary_line_no=3,
+            boundary_block_index=0,
+            summary_line_no=4,
+            summary_block_index=0,
+        ),
+    ]
+
+
+def child_rows(parser_version: str = "1") -> list[NormalizedRow]:
+    """Rows a parser returns for the subagent session that the parent's Task call started."""
+    key = {"source_sha256": CHILD_SHA, "parser_version": parser_version}
+    return [
+        Session(
+            **key,
+            line_no=1,
+            block_index=0,
+            session_id=CHILD,
+            harness="claude-code",
+            parent_session_id=PARENT,
+            parent_tool_call_id=SPAWN_CALL,
+        ),
+        Message(
+            **key,
+            line_no=1,
+            block_index=0,
+            session_id=CHILD,
+            ordinal=0,
+            role="user",
+            kind="text",
+            is_copied_context=False,
+        ),
+        Message(
+            **key,
+            line_no=2,
+            block_index=0,
+            session_id=CHILD,
+            ordinal=1,
+            parent_line_no=1,
+            parent_block_index=0,
+            role="assistant",
+            kind="text",
+            is_copied_context=False,
+        ),
+    ]
+
+
+def insert_all(conn: psycopg.Connection, rows: Iterable[NormalizedRow]) -> None:
+    for row in rows:
+        insert(conn, row)
+
+
+def rebuild(conn: psycopg.Connection, rows: list[NormalizedRow]) -> None:
+    """Replace one session's rows in one transaction, as ADR 0001 describes a parse."""
+    session = rows[0]
+    assert isinstance(session, Session)
+    with conn.transaction():
+        conn.execute("DELETE FROM sessions WHERE session_id = %s", [session.session_id])
+        insert_all(conn, rows)
+
+
+def seed(conn: psycopg.Connection) -> int:
+    """Load two captures, the parent and child sessions, their trace, and one annotation.
+
+    Returns the annotation id. The annotation targets the parent's assistant
+    message at line 2, block 0.
+    """
+    for sha256, count in RAW_LINES.items():
+        source = PARENT_SOURCE if sha256 == PARENT_SHA else CHILD_SOURCE
+        conn.execute(
+            """
+            INSERT INTO raw_files
+                (device_id, capture_id, source_id, harness, relative_path, sha256, byte_length)
+            VALUES (%s, %s, %s, 'claude-code', %s, %s, 100)
+            """,
+            [DEVICE, sha(source + sha256), source, b"projects/demo/session.jsonl", sha256],
+        )
+        for line_no in range(1, count + 1):
+            conn.execute(
+                "INSERT INTO raw_events (source_sha256, line_no, event) VALUES (%s, %s, %s)",
+                [sha256, line_no, Jsonb({"line": line_no})],
+            )
+    insert_all(conn, parent_rows())
+    insert_all(conn, child_rows())
+    conn.execute(
+        """
+        INSERT INTO traces
+            (trace_id, session_count, message_count, tool_call_count, tool_error_count,
+             compaction_count)
+        VALUES (%s, 2, 6, 1, 0, 1)
+        """,
+        [PARENT],
+    )
+    row = conn.execute(
+        """
+        INSERT INTO annotations
+            (trace_id, source_sha256, line_no, block_index, verdict, note, failure_mode,
+             taxonomy_version, reviewer)
+        VALUES (%s, %s, 2, 0, 'fail', 'Delegated too early.', 'premature-delegation', 'v0',
+                'reviewer-1')
+        RETURNING annotation_id
+        """,
+        [PARENT, PARENT_SHA],
+    ).fetchone()
+    conn.commit()
+    assert row is not None
+    return row[0]

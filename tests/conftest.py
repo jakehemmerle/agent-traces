@@ -3,10 +3,15 @@
 import shutil
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 
+import psycopg
 import pytest
+from psycopg import sql
+
+from support import alembic, database_url
 
 
 def _tool(name: str) -> str:
@@ -64,3 +69,47 @@ def postgres_url() -> Iterator[str]:
             _run([pg_ctl, "--pgdata", data, "-m", "fast", "-w", "stop"], log)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def _create_database(server_url: str, template: str | None = None) -> str:
+    name = f"test_{uuid.uuid4().hex[:12]}"
+    statement = sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name))
+    if template is not None:
+        statement += sql.SQL(" TEMPLATE {}").format(sql.Identifier(template))
+    with psycopg.connect(server_url, autocommit=True) as conn:
+        conn.execute(statement)
+    return name
+
+
+def _drop_database(server_url: str, name: str) -> None:
+    with psycopg.connect(server_url, autocommit=True) as conn:
+        conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+def empty_database_url(postgres_url: str) -> Iterator[str]:
+    """Yield the URL of a new, empty database that the test owns."""
+    name = _create_database(postgres_url)
+    try:
+        yield database_url(postgres_url, name)
+    finally:
+        _drop_database(postgres_url, name)
+
+
+@pytest.fixture(scope="session")
+def migrated_template(postgres_url: str) -> str:
+    """Create one database at the head migration for tests to copy."""
+    name = _create_database(postgres_url)
+    alembic(database_url(postgres_url, name), "upgrade", "head")
+    return name
+
+
+@pytest.fixture
+def db(postgres_url: str, migrated_template: str) -> Iterator[psycopg.Connection]:
+    """Yield a connection to a new database copied from the migrated template."""
+    name = _create_database(postgres_url, template=migrated_template)
+    try:
+        with psycopg.connect(database_url(postgres_url, name)) as conn:
+            yield conn
+    finally:
+        _drop_database(postgres_url, name)
