@@ -68,7 +68,11 @@ let
         "PYTHONUNBUFFERED=1"
         "PYTHONDONTWRITEBYTECODE=1"
         "PREFECT_HOME=/tmp/prefect"
+        # The server copies its UI here; the package in the Nix store is read-only.
+        "PREFECT_UI_STATIC_DIRECTORY=/tmp/prefect/ui"
+        # No usage data leaves the server or the client.
         "PREFECT_SERVER_ANALYTICS_ENABLED=false"
+        "DO_NOT_TRACK=1"
         # The stages log counts, ids and error classes through these loggers.
         "PREFECT_LOGGING_EXTRA_LOGGERS=agent_traces"
       ];
