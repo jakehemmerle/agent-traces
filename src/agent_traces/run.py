@@ -438,10 +438,10 @@ def run(
             if time.monotonic() - last_report >= PROGRESS_INTERVAL:
                 last_report = time.monotonic()
                 log.info(
-                    "processed %d of %d traces, %d failed",
+                    "attempted %d of %d traces, %d loaded",
                     done,
                     len(work),
-                    sum(c["failed"] for c in counts.values()),
+                    sum(c["processed"] for c in counts.values()),
                 )
     return Summary(
         inventories_read=found.inventories,
