@@ -12,6 +12,8 @@ Measured on 2026-12-03:
 - **Peak.** A worker's resident peak, less its 43 MiB baseline, was at most 11 times the decoded size for 25 Codex traces from 2 KB to 186 MB decoded, and 2 to 10 times for most. Claude Code traces of 55 MB to 389 MB peaked at 10 to 12 times.
 - **Compression.** The 4,073 compressed Codex files decoded to 3.1 times their size in total. By stored size: under 1 MiB, at most 20 times, and at most 12.5 times for 99%; 1 to 16 MiB, at most 9.2 times; over 16 MiB (22 files), at most 4.23 times.
 - **Throttle.** During the Codex part of the first run, the workers used 45% of one core and 3.4 GiB, at 1 to 2 Codex traces per second, against 30 for Claude Code. The pending Codex traces were estimated at 315 GiB.
+- **Rate without loading.** Fetching, scrubbing, and parsing the Codex traces in the 16 workers, with nothing written, ran at 3.29 traces per second with the old estimate (2,058 of 2,297 traces in 625 s) and 3.56 with the new one (all 1,306 traces in 367 s, since copies on several devices are one trace). Both kept 17.5 cores busy, so neither estimate held the workers back.
+- **Loading.** Loading 203 Codex traces in the main process took 201 s of a 223 s run, 0.91 traces per second; the largest, 124 MB stored with 16,345 messages, took 24 s. The main process loads one trace at a time, so the loads, not the budget, set the Codex rate.
 - **Refused traces.** Three traces exceeded the budget:
   - A Claude Code trace of 4.74 GB in 2 files. Its main file holds 88 lines: 65 `progress` lines of type `agent_progress` hold 4.62 GB, 71 MB each on average and 135 MB at most, and the other 23 lines hold 40 KB. Each progress line repeats a subagent's whole state, so the lines grow with the subagent's history.
   - Two copies, on `mbp` and `mbp25`, of one Codex thread (version 0.153.4), stored compressed at 141 MB and decoding to 389 MB. Its copy on `gpu`, stored plain, loaded.
@@ -40,6 +42,7 @@ For a trace that cannot fit:
 ## Consequences
 
 - With the 16 GiB container, the ceiling is 13 GiB, a Claude Code trace of about 1.1 GB, and the budget is 8 GiB.
+- The Codex rate is set by the loads in the main process. Loading in parallel connections, or with `COPY`, is the next step if a run must be faster.
 - The 4.6 GB Claude Code trace is refused once and recorded. Loading it needs the Claude Code parser and scrubber to drop the repeated state of `agent_progress` lines, which is a change to that parser, not to this stage.
 - The 389 MB Codex thread is one trace of 48 files with copies on three devices, estimated at 12.3 GiB: under the ceiling, over the budget, so it runs alone. No other Codex trace exceeds the budget. Of the Claude Code traces, only the 4.6 GB one exceeds it, and it is refused.
 - An estimate below a trace's real peak lets the workers use more than the budget for a while. The budget is half of the limit, which leaves room for that.
