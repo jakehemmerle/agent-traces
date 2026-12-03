@@ -49,8 +49,13 @@ let
     ];
     # Prefect and the scrub stage write temporary files. The process runs as
     # the archive's owner, not root, so /tmp must be world-writable.
+    #
+    # Incus mounts a disk device on the first start of a container only if its
+    # mount point already exists, so the image carries the mount points of
+    # app.tf: the secrets volume and the archive.
     extraCommands = ''
       mkdir -m 1777 tmp
+      mkdir -p run/secrets srv/archive
     '';
     config = {
       Entrypoint = [
