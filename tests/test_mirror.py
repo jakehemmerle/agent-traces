@@ -18,6 +18,7 @@ from agent_traces import inventory, mirror
 from agent_traces.mirror import FIRST_COPY_HARNESSES, MirrorSummary
 from agent_traces.run import Summary, run
 from support import (
+    CA,
     CLAUDE_HARNESS,
     CLAUDE_ROOT,
     FIXTURE_NAMES,
@@ -574,3 +575,17 @@ def test_a_mirrored_archive_is_discovered_and_loaded(
         for c in fixture_captures(n)
     )
     assert stored == expected
+
+
+def test_open_store_trusts_the_ca_file_and_writes_conditionally(tmp_path, monkeypatch) -> None:
+    ca_file = tmp_path / "ca.pem"
+    ca_file.write_text(CA)
+    monkeypatch.setenv("OBJECT_STORE_CA_FILE", str(ca_file))
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "https://127.0.0.1:8555")
+    store = mirror.open_store("s3://raw")
+    assert store.config["conditional_put"] == "etag"
+    assert bytes(store.client_options["root_certificate"]) == ca_file.read_bytes()
+
+
+def test_open_store_opens_a_local_directory(tmp_path) -> None:
+    assert isinstance(mirror.open_store(str(tmp_path)), LocalStore)

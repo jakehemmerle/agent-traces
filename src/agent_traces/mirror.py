@@ -41,9 +41,9 @@ from pathlib import Path
 
 import obstore
 from obstore.exceptions import AlreadyExistsError, NotFoundError
-from obstore.store import LocalStore, ObjectStore, from_url
+from obstore.store import ObjectStore
 
-from agent_traces import inventory
+from agent_traces import inventory, run
 
 log = logging.getLogger("agent_traces.mirror")
 
@@ -451,11 +451,12 @@ def mirror(
 def open_store(url: str) -> ObjectStore:
     """Open ``url`` with obstore. A value without a scheme is a local directory.
 
-    An S3 store sends ``If-None-Match: *`` for create-only writes.
+    An S3 store sends ``If-None-Match: *`` for create-only writes. The store
+    settings and the root certificate come from ``run.open_store``.
     """
     if url.startswith("s3://"):
-        return from_url(url, conditional_put="etag")
-    return from_url(url) if "://" in url else LocalStore(url)
+        return run.open_store(url, conditional_put="etag")
+    return run.open_store(url)
 
 
 def _environment(name: str) -> str:

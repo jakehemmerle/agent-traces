@@ -19,21 +19,7 @@ from psycopg import sql
 
 from agent_traces import smoke
 from agent_traces.run import open_store
-
-# A self-signed certificate made for these tests. Its key was discarded.
-CA = """-----BEGIN CERTIFICATE-----
-MIIBrTCCAVKgAwIBAgIUBz06sLlvs+IpPOesQyJZ+9M5hX0wCgYIKoZIzj0EAwIw
-IjEgMB4GA1UEAwwXYWdlbnQtdHJhY2VzIHNtb2tlIHRlc3QwIBcNMjYxMjAzMTQ0
-NDAzWhgPMjEyNjExMDkxNDQ0MDNaMCIxIDAeBgNVBAMMF2FnZW50LXRyYWNlcyBz
-bW9rZSB0ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAECUE+6uyNZoNTV0eQ
-WCyQzfX26NQkVHgul4bQnLtN//ixnp/mDogOXQbjB6+4o2kbrahqGD9uUlOn2fhC
-v7r2T6NkMGIwHQYDVR0OBBYEFNdSNhKlHhJMpCEn4OYE6n/53oL0MB8GA1UdIwQY
-MBaAFNdSNhKlHhJMpCEn4OYE6n/53oL0MA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0R
-BAgwBocEfwAAATAKBggqhkjOPQQDAgNJADBGAiEAwSpuatigf+zs+FJQobVJBJHg
-lVFvu/Zs9hlWCnkFSuwCIQC8PVM2DRHtLxEyo6VT81vfEzSYdkhlriHazMEqzE5V
-9w==
------END CERTIFICATE-----
-"""
+from support import CA
 
 SECRET = "s3cr3t-value-that-must-not-leak"
 
