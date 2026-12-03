@@ -21,6 +21,7 @@ import os
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import obstore
 import psycopg
@@ -109,9 +110,20 @@ def run(
     )
 
 
-def open_store(url: str) -> ObjectStore:
-    """Open ``url`` with obstore. A value without a scheme is a local directory."""
-    return from_url(url) if "://" in url else LocalStore(url)
+def open_store(url: str, *, root_certificate: str | None = None, **config: str) -> ObjectStore:
+    """Open ``url`` with obstore. A value without a scheme is a local directory.
+
+    ``config`` holds store settings such as ``endpoint`` and ``region``. obstore
+    also reads them from the environment, for S3 from the ``AWS_*`` variables.
+    ``root_certificate`` is a PEM certificate to trust besides the system roots.
+    Without it, the file that ``OBJECT_STORE_CA_FILE`` names is used, if set.
+    """
+    if "://" not in url:
+        return LocalStore(url)
+    if root_certificate is None and (ca_file := os.environ.get("OBJECT_STORE_CA_FILE")):
+        root_certificate = Path(ca_file).read_text()
+    client_options = {"root_certificate": root_certificate} if root_certificate else None
+    return from_url(url, config=config or None, client_options=client_options)
 
 
 def _environment(name: str) -> str:
