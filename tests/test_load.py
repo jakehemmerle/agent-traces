@@ -15,7 +15,15 @@ from agent_traces.claude_code import PARSER_VERSION, parse
 from agent_traces.load import PARSE_STAGE, SharedContent, load_trace, needs_stage
 from agent_traces.scrub import SCRUB_STAGE
 from agent_traces.trace import SourceFile
-from support import FIXTURE_NAMES, profile, read_fixture, record_files, scrub_fixture, sha
+from support import (
+    ALL_FIXTURE_NAMES,
+    own_responses,
+    profile,
+    read_fixture,
+    record_files,
+    scrub_fixture,
+    sha,
+)
 
 TABLES = (
     "raw_files",
@@ -40,12 +48,20 @@ def _load(db: psycopg.Connection, name: str, parser_version: str = PARSER_VERSIO
     return sources
 
 
-def _blocks(source: SourceFile, line_type: str) -> Iterator[tuple[int, dict[str, Any]]]:
+def _blocks(
+    source: SourceFile, line_type: str, *, copies: bool = True
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Yield (line_no, block) of each content block on ``line_type`` lines.
+
+    With ``copies=False``, lines that a fork copied, which carry ``forkedFrom``,
+    are left out.
+    """
     for n, line in enumerate(source.lines, 1):
         content = (line.get("message") or {}).get("content")
-        if line["type"] == line_type and isinstance(content, list):
-            for block in content:
-                yield n, block
+        if line["type"] != line_type or not isinstance(content, list):
+            continue
+        if copies or not line.get("forkedFrom"):
+            yield from ((n, block) for block in content)
 
 
 def _one(db: psycopg.Connection, query: str, params: Any = None) -> Any:
@@ -61,7 +77,7 @@ def _snapshot(db: psycopg.Connection) -> dict[str, list[str]]:
     }
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", ALL_FIXTURE_NAMES)
 def test_fixture_loads_with_every_constraint_enforced(db: psycopg.Connection, name: str) -> None:
     sources = _load(db, name)
 
@@ -72,7 +88,7 @@ def test_fixture_loads_with_every_constraint_enforced(db: psycopg.Connection, na
     assert _one(db, "SELECT count(*) FROM traces") == 1
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", ALL_FIXTURE_NAMES)
 def test_one_tool_call_per_tool_use_id_on_assistant_lines(
     db: psycopg.Connection, name: str
 ) -> None:
@@ -80,7 +96,7 @@ def test_one_tool_call_per_tool_use_id_on_assistant_lines(
     ids = {
         (s.sha256, b["id"])
         for s in sources
-        for _, b in _blocks(s, "assistant")
+        for _, b in _blocks(s, "assistant", copies=False)
         if b["type"] == "tool_use"
     }
 
@@ -92,35 +108,50 @@ def test_one_tool_call_per_tool_use_id_on_assistant_lines(
     assert _one(db, from_other_lines) == 0
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", ALL_FIXTURE_NAMES)
 def test_tool_error_count_matches_the_profile(db: psycopg.Connection, name: str) -> None:
     sources = _load(db, name)
     # The profile counts error results on every line. Blob lines repeat results
-    # that are not new tool calls, so their errors are left out.
+    # that are not new tool calls, and a fork's copied calls are not this
+    # trace's calls, so their errors are left out.
     in_profile = sum(f["error_results"] for f in profile(name)["files"].values())
     in_blobs = sum(
         b.get("is_error") is True for s in sources for _, b in _blocks(s, "api-request-blob")
     )
+    copied_calls = {
+        b["id"] for s in sources for _, b in _blocks(s, "assistant") if b["type"] == "tool_use"
+    } - {
+        b["id"]
+        for s in sources
+        for _, b in _blocks(s, "assistant", copies=False)
+        if b["type"] == "tool_use"
+    }
+    in_copies = sum(
+        b.get("is_error") is True and b["tool_use_id"] in copied_calls
+        for s in sources
+        for _, b in _blocks(s, "user")
+        if b["type"] == "tool_result"
+    )
+    errors = in_profile - in_blobs - in_copies
 
-    assert _one(db, "SELECT count(*) FROM tool_calls WHERE is_error") == in_profile - in_blobs
-    assert _one(db, "SELECT tool_error_count FROM traces") == in_profile - in_blobs
+    assert _one(db, "SELECT count(*) FROM tool_calls WHERE is_error") == errors
+    assert _one(db, "SELECT tool_error_count FROM traces") == errors
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", ALL_FIXTURE_NAMES)
 def test_one_usage_row_per_api_response(db: psycopg.Connection, name: str) -> None:
     sources = _load(db, name)
     last_usage = {}
     per_line = 0
     for s in sources:
         for line in s.lines:
-            if line["type"] == "assistant":
+            if line["type"] == "assistant" and not line.get("forkedFrom"):
                 message = line["message"]
                 last_usage[s.sha256, message["id"]] = message["usage"]
                 per_line += message["usage"]["output_tokens"]
     per_response = sum(u["output_tokens"] for u in last_usage.values())
 
-    responses = sum(f["api_responses"] for f in profile(name)["files"].values())
-    assert _one(db, "SELECT count(*) FROM usage") == responses == len(last_usage)
+    assert _one(db, "SELECT count(*) FROM usage") == len(own_responses(name)) == len(last_usage)
     assert _one(db, "SELECT sum(output_tokens) FROM usage") == per_response
     assert per_response < per_line
 
@@ -148,7 +179,7 @@ def test_each_subagent_session_names_its_root_and_agent_call(
     assert _one(db, "SELECT session_count FROM traces") == sessions
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", ALL_FIXTURE_NAMES)
 def test_message_parents_resolve_and_ordinals_are_contiguous(
     db: psycopg.Connection, name: str
 ) -> None:
@@ -170,8 +201,28 @@ def test_message_parents_resolve_and_ordinals_are_contiguous(
     """
     assert _one(db, gaps) == 0
     roots = "SELECT count(*) FROM messages WHERE parent_line_no IS NULL"
-    nulls = sum(f["parent_links"].get("null", 0) for f in profile(name)["files"].values())
-    assert _one(db, roots) == nulls
+    assert _one(db, roots) == sum(_root_lines(s) for s in read_fixture(name))
+
+
+MESSAGE_LINES = frozenset({"user", "assistant", "system", "attachment"})
+
+
+def _root_lines(source: SourceFile) -> int:
+    """Count the message lines whose parent is no earlier message line of the file.
+
+    A parent link passes through lines that give no rows, such as progress lines.
+    """
+    seen: dict[str, Any] = {}
+    roots = 0
+    for line in source.lines:
+        parent = line.get("parentUuid")
+        while parent in seen and seen[parent]["type"] not in MESSAGE_LINES:
+            parent = seen[parent].get("parentUuid")
+        if line["type"] in MESSAGE_LINES:
+            roots += parent not in seen
+        if isinstance(line.get("uuid"), str):
+            seen[line["uuid"]] = line
+    return roots
 
 
 def test_compaction_links_its_boundary_and_summary(db: psycopg.Connection) -> None:
@@ -230,7 +281,7 @@ def _annotate_first_tool_call(db: psycopg.Connection) -> int:
     return annotation_id
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
+@pytest.mark.parametrize("name", ALL_FIXTURE_NAMES)
 def test_a_second_load_changes_nothing(db: psycopg.Connection, name: str) -> None:
     _load(db, name)
     _annotate_first_tool_call(db)
@@ -246,12 +297,12 @@ def test_a_higher_parser_version_replaces_the_rows(db: psycopg.Connection) -> No
     annotation_id = _annotate_first_tool_call(db)
     before = _snapshot(db)
 
-    _load(db, "compaction", parser_version="2")
+    _load(db, "compaction", parser_version="next")
 
     after = _snapshot(db)
     for table in ("sessions", "messages", "tool_calls", "usage", "compactions"):
         versions = {v for (v,) in db.execute(f"SELECT DISTINCT parser_version FROM {table}")}
-        assert versions == {"2"}, table
+        assert versions == {"next"}, table
         assert len(after[table]) == len(before[table]), table
     for table in ("raw_files", "raw_events", "traces", "annotations"):
         assert after[table] == before[table], table
@@ -263,7 +314,7 @@ def test_a_higher_parser_version_replaces_the_rows(db: psycopg.Connection) -> No
         """,
         [annotation_id],
     ).fetchone()
-    assert target == ("fail", "Agent", "2")
+    assert target == ("fail", "Agent", "next")
 
 
 def test_ledger_marks_each_file_scrubbed_and_parsed_at_its_versions(
@@ -278,13 +329,13 @@ def test_ledger_marks_each_file_scrubbed_and_parsed_at_its_versions(
 
     assert not any(needs_stage(db, *c, PARSE_STAGE, PARSER_VERSION) for c in captures)
     assert not any(needs_stage(db, *c, SCRUB_STAGE, scrubbed) for c in captures)
-    assert all(needs_stage(db, *c, PARSE_STAGE, "2") for c in captures)
+    assert all(needs_stage(db, *c, PARSE_STAGE, "next") for c in captures)
     assert all(needs_stage(db, *c, SCRUB_STAGE, scrubbed + "-changed") for c in captures)
     assert all(needs_stage(db, *c, SCRUB_STAGE, PARSER_VERSION) for c in captures)
 
-    _load(db, "compaction", parser_version="2")
+    _load(db, "compaction", parser_version="next")
 
-    assert not any(needs_stage(db, *c, PARSE_STAGE, "2") for c in captures)
+    assert not any(needs_stage(db, *c, PARSE_STAGE, "next") for c in captures)
     assert _one(db, "SELECT count(*) FROM ledger") == 3 * len(sources)
     per_stage = "SELECT count(*) FROM ledger WHERE stage = %s AND stage_version = %s"
     assert _one(db, per_stage, [SCRUB_STAGE, scrubbed]) == len(sources)

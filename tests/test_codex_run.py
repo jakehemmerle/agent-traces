@@ -11,7 +11,7 @@ from typing import Any
 import psycopg
 import pytest
 
-from agent_traces import codex
+from agent_traces import claude_code, codex
 from agent_traces.run import Summary, run
 from codex_support import (
     CODEX_FIXTURE_NAMES,
@@ -119,7 +119,10 @@ def test_a_new_codex_parser_version_reruns_only_codex_traces(
 
     assert (summary.traces_processed, summary.traces_skipped) == (len(CODEX_FIXTURE_NAMES), 1)
     versions = "SELECT harness, array_agg(DISTINCT parser_version) FROM sessions GROUP BY 1"
-    assert dict(_all(db, versions)) == {"codex": ["next"], "claude-code": ["1"]}
+    assert dict(_all(db, versions)) == {
+        "codex": ["next"],
+        "claude-code": [claude_code.PARSER_VERSION],
+    }
 
 
 def test_a_compressed_renamed_and_moved_file_is_one_session_from_its_newest_capture(

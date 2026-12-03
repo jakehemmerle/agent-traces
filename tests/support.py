@@ -37,6 +37,9 @@ from agent_traces.trace import SourceFile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "claude-code"
+# Every Claude Code fixture. The tests of the parser and the loader read them all.
+ALL_FIXTURE_NAMES = ("compaction", "fork", "late-types", "progress", "subagent", "v2-0")
+# The fixtures that the tests of the whole flow load, whose counts they spell out.
 FIXTURE_NAMES = ("compaction", "fork", "subagent")
 FIXTURE_DEVICE = "test-device"
 
@@ -405,6 +408,19 @@ def read_fixture(name: str) -> list[SourceFile]:
 def scrub_fixture(name: str) -> ScrubbedTrace:
     """Return a fixture after the scrub stage. One gitleaks run per fixture per test session."""
     return scrub(fixture_captures(name))
+
+
+def own_responses(name: str) -> set[tuple[str, str]]:
+    """Return (file hash, message id) of each API response that a fixture's own session made.
+
+    A line that a fork copied carries ``forkedFrom`` and gives no usage.
+    """
+    return {
+        (s.sha256, line["message"]["id"])
+        for s in read_fixture(name)
+        for line in s.lines
+        if line["type"] == "assistant" and not line.get("forkedFrom")
+    }
 
 
 def profile(name: str) -> dict:

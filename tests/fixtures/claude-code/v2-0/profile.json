@@ -1,0 +1,53 @@
+{
+  "files": {
+    "projects/project-1/00000000-0000-4000-8000-000000000001.jsonl": {
+      "agent_ids": 0,
+      "api_responses": 13,
+      "api_responses_split": 13,
+      "api_responses_split_same_usage": 5,
+      "block_types": {
+        "assistant": {
+          "text": 11,
+          "thinking": 13,
+          "tool_use": 35
+        },
+        "user": {
+          "<string>": 2,
+          "text": 1,
+          "tool_result": 35
+        }
+      },
+      "blocks_per_assistant_line": {
+        "1": 59
+      },
+      "compact_boundaries": 0,
+      "compact_summaries": 0,
+      "error_results": 4,
+      "fork_markers": 0,
+      "line_types": {
+        "assistant": 59,
+        "file-history-snapshot": 3,
+        "queue-operation": 6,
+        "summary": 2,
+        "system": 1,
+        "user": 38
+      },
+      "lines": 109,
+      "message_parents": {
+        "assistant": 58,
+        "user": 38
+      },
+      "parent_links": {
+        "earlier": 97,
+        "null": 1
+      },
+      "session_ids": 1,
+      "tool_results": 35,
+      "tool_results_paired": 35,
+      "tool_use_ids_repeated": 0,
+      "tool_uses": 35
+    }
+  },
+  "session_ids": 1,
+  "subagent_files_named_in_main_file": 0
+}

@@ -22,7 +22,7 @@ import pytest
 
 from agent_traces import claude_code
 from agent_traces.run import PEAK_FACTOR, Prepared, Summary, _result, _version_of, run
-from support import FIXTURE_NAMES, Archive, fixture_captures, jsonl, profile
+from support import FIXTURE_NAMES, Archive, fixture_captures, jsonl, own_responses, profile
 
 DEVICES = {name: f"device-{name}" for name in FIXTURE_NAMES}
 SESSION = "00000000-0000-4000-8000-000000000001"
@@ -119,7 +119,8 @@ def test_a_first_run_loads_every_fixture(db: psycopg.Connection, archive: Archiv
     counts = [f for n in FIXTURE_NAMES for f in profile(n)["files"].values()]
     assert _one(db, "SELECT count(*) FROM raw_files") == files
     assert _one(db, "SELECT count(*) FROM raw_events") == sum(f["lines"] for f in counts)
-    assert _one(db, "SELECT count(*) FROM usage") == sum(f["api_responses"] for f in counts)
+    responses = sum(len(own_responses(n)) for n in FIXTURE_NAMES)
+    assert _one(db, "SELECT count(*) FROM usage") == responses
     compactions = sum(f["compact_boundaries"] for f in counts)
     assert _one(db, "SELECT count(*) FROM compactions") == compactions
     assert _one(db, "SELECT count(*) FROM ledger") == 2 * files
@@ -351,12 +352,12 @@ def test_a_higher_parser_version_reruns_every_trace(
 ) -> None:
     run(archive.store, db)
 
-    summary = run(archive.store, db, parser_version="2")
+    summary = run(archive.store, db, parser_version="next")
 
     assert (summary.traces_processed, summary.traces_skipped) == (3, 0)
-    assert _all(db, "SELECT DISTINCT parser_version FROM sessions") == [("2",)]
+    assert _all(db, "SELECT DISTINCT parser_version FROM sessions") == [("next",)]
     parsed = "SELECT count(*) FROM ledger WHERE stage = 'parse' AND stage_version = %s"
-    assert _one(db, parsed, ["2"]) == _file_count()
+    assert _one(db, parsed, ["next"]) == _file_count()
 
 
 def _add_broken_trace(archive: Archive) -> str:
