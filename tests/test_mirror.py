@@ -588,8 +588,14 @@ def test_a_mirrored_archive_is_discovered_and_loaded(
         traces_skipped=0,
         failures={},
         harnesses={
-            "claude-code": {"processed": 3, "skipped": 0, "failed": 0},
-            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+            "claude-code": {
+                "processed": 3,
+                "skipped": 0,
+                "failed": 0,
+                "duplicate": 0,
+                "refused": 0,
+            },
+            "codex": {"processed": 0, "skipped": 0, "failed": 0, "duplicate": 0, "refused": 0},
         },
     )
     stored = db.execute("SELECT sha256, byte_length FROM raw_files ORDER BY 1").fetchall()

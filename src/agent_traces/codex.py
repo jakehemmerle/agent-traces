@@ -41,8 +41,10 @@ session's parent link points into another file. How the lines map to rows:
   and their usage records give nothing.
 
 Sessions: each file is one session row, and ``harness_session_id`` holds its
-thread id. A thread's later segments continue its first one: each names the
-previous segment as its parent, without a tool call. A subagent thread's first
+thread id. A session id derives from the file's segment key only, so a thread
+copied to another device is the same session there (ADR 0012). A thread's
+later segments continue its first one: each names the previous segment as its
+parent, without a tool call. A subagent thread's first
 segment names its parent thread's segment that holds the spawn call, and the
 call. A thread that a person forked from another is a root of its own trace,
 as a forked Claude Code session is.
@@ -71,7 +73,8 @@ from agent_traces.rows import (
 )
 from agent_traces.trace import Line, ParsedTrace, SourceFile
 
-PARSER_VERSION = "1"
+# Version 2 names a session by its segment key alone, on every device (ADR 0012).
+PARSER_VERSION = "2"
 HARNESS = "codex"
 
 # The raw archive's names for the Codex session trees, from the source catalog
@@ -100,7 +103,7 @@ _NAME = re.compile(rf"(?:^|/){_FILE}$")
 # version every few days, so a later minor version is read with the same tables.
 # The tables are the guard: an unknown line, item, role, or block type still
 # fails the trace and names the version. A new major version fails until
-# someone measures it (ADR 0012).
+# someone measures it (ADR 0009).
 SUPPORTED_MAJOR = 0
 MINIMUM_VERSION = (0, 77)
 
@@ -225,9 +228,13 @@ def thread_of(key: str) -> str:
     return key.split("_", 1)[0]
 
 
-def segment_session_id(device_id: str, key: str) -> str:
-    """Return the session id of a segment file, the same whatever its name or root."""
-    return session_id(device_id, hashlib.sha256(f"codex\0{key}".encode()).hexdigest())
+def segment_session_id(key: str) -> str:
+    """Return the session id of a segment file, the same whatever its name, root, or device.
+
+    A thread id names one thread on every device, so the id starts with the
+    harness, ``codex``, where a Claude Code session id starts with its device.
+    """
+    return session_id(HARNESS, hashlib.sha256(f"codex\0{key}".encode()).hexdigest())
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,7 +671,7 @@ def _open(source: SourceFile, parser_version: str) -> _Segment:
     return _Segment(
         source=source,
         key=key,
-        session_id=segment_session_id(source.device_id, key),
+        session_id=segment_session_id(key),
         meta=meta,
         version=version,
         parser_version=parser_version,

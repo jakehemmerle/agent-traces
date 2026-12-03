@@ -59,17 +59,36 @@ def compress(data: bytes) -> bytes:
     return zstandard.ZstdCompressor().compress(data)
 
 
-def add_codex_fixture(archive: Archive, name: str, device_id: str, *, compressed: bool = False):
-    """Commit every file of a Codex fixture under ``device_id``, as Codex names it on disk."""
+# Every fake id in the Codex fixtures starts with this.
+FAKE_ID_PREFIX = "00000000-0000-4000-8000-"
+
+
+def with_ids(text: str, ids: int) -> str:
+    """Return ``text`` with the fixtures' fake ids moved to their own range ``ids``.
+
+    A thread id names one thread on every device, so two fixtures in one
+    archive need distinct ids unless they are meant to be copies of one thread.
+    """
+    return text.replace(FAKE_ID_PREFIX, f"{ids:08x}-0000-4000-8000-") if ids else text
+
+
+def add_codex_fixture(
+    archive: Archive, name: str, device_id: str, *, compressed: bool = False, ids: int = 0
+):
+    """Commit every file of a Codex fixture under ``device_id``, as Codex names it on disk.
+
+    ``ids`` moves the fixture's ids to their own range (``with_ids``).
+    """
     return [
         archive.add(
             device_id,
-            relative + (".zst" if compressed else ""),
-            compress(data) if compressed else data,
+            with_ids(relative, ids) + (".zst" if compressed else ""),
+            compress(raw) if compressed else raw,
             harness=codex.ARCHIVE_HARNESS,
             root_id=root_id,
         )
         for root_id, relative, data in codex_files(name)
+        for raw in [with_ids(data.decode(), ids).encode()]
     ]
 
 

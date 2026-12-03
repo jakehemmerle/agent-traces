@@ -21,7 +21,7 @@ import psycopg
 import pytest
 
 from agent_traces import claude_code
-from agent_traces.run import MEMORY_FACTOR, Prepared, Summary, _result, _version_of, run
+from agent_traces.run import PEAK_FACTOR, Prepared, Summary, _result, _version_of, run
 from support import FIXTURE_NAMES, Archive, fixture_captures, jsonl, profile
 
 DEVICES = {name: f"device-{name}" for name in FIXTURE_NAMES}
@@ -101,8 +101,14 @@ def test_a_first_run_loads_every_fixture(db: psycopg.Connection, archive: Archiv
         traces_skipped=0,
         failures={},
         harnesses={
-            "claude-code": {"processed": 3, "skipped": 0, "failed": 0},
-            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+            "claude-code": {
+                "processed": 3,
+                "skipped": 0,
+                "failed": 0,
+                "duplicate": 0,
+                "refused": 0,
+            },
+            "codex": {"processed": 0, "skipped": 0, "failed": 0, "duplicate": 0, "refused": 0},
         },
     )
     files_by_device = {DEVICES[n]: len(profile(n)["files"]) for n in FIXTURE_NAMES}
@@ -134,8 +140,14 @@ def test_a_second_run_reads_nothing_and_changes_no_table(
         traces_skipped=3,
         failures={},
         harnesses={
-            "claude-code": {"processed": 0, "skipped": 3, "failed": 0},
-            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+            "claude-code": {
+                "processed": 0,
+                "skipped": 3,
+                "failed": 0,
+                "duplicate": 0,
+                "refused": 0,
+            },
+            "codex": {"processed": 0, "skipped": 0, "failed": 0, "duplicate": 0, "refused": 0},
         },
     )
     assert _snapshot(db) == before
@@ -188,8 +200,14 @@ def test_a_newer_capture_of_a_subagent_file_reruns_only_its_trace(
         traces_skipped=2,
         failures={},
         harnesses={
-            "claude-code": {"processed": 1, "skipped": 2, "failed": 0},
-            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+            "claude-code": {
+                "processed": 1,
+                "skipped": 2,
+                "failed": 0,
+                "duplicate": 0,
+                "refused": 0,
+            },
+            "codex": {"processed": 0, "skipped": 0, "failed": 0, "duplicate": 0, "refused": 0},
         },
     )
     # Every member of the trace is loaded from its newest capture.
@@ -425,8 +443,14 @@ def test_the_command_exits_nonzero_only_when_a_trace_fails(
         "traces_skipped": 0,
         "failures": {},
         "harnesses": {
-            "claude-code": {"processed": 3, "skipped": 0, "failed": 0},
-            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+            "claude-code": {
+                "processed": 3,
+                "skipped": 0,
+                "failed": 0,
+                "duplicate": 0,
+                "refused": 0,
+            },
+            "codex": {"processed": 0, "skipped": 0, "failed": 0, "duplicate": 0, "refused": 0},
         },
         "format_errors": {},
     }
@@ -450,23 +474,41 @@ def test_results_do_not_depend_on_the_number_of_workers(
 
     assert inline == pooled
     assert inline.failures == {"UnknownLineType": 1}
-    assert inline.harnesses["claude-code"] == {"processed": 3, "skipped": 0, "failed": 1}
+    assert inline.harnesses["claude-code"] == {
+        "processed": 3,
+        "skipped": 0,
+        "failed": 1,
+        "duplicate": 0,
+        "refused": 0,
+    }
     # Only the times at which each database wrote its rows may differ.
     written = ("created_at", "completed_at", "read_at")
     assert _snapshot(db, ignore=written) == _snapshot(other_db, ignore=written)
 
 
-def test_a_trace_above_the_memory_budget_fails_before_it_is_fetched(
+def test_a_trace_above_the_memory_ceiling_is_refused_once_and_recorded(
     db: psycopg.Connection, archive: Archive, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO)
-    summary = run(archive.store, db, memory_budget=1)
+    summary = run(archive.store, db, memory_ceiling=1)
 
-    assert summary.failures == {"TraceTooLarge": 3}
-    assert summary.harnesses["claude-code"] == {"processed": 0, "skipped": 0, "failed": 3}
+    assert summary.failures == {}
+    assert summary.harnesses["claude-code"] == {
+        "processed": 0,
+        "skipped": 0,
+        "failed": 0,
+        "duplicate": 0,
+        "refused": 3,
+    }
     assert summary.format_errors == {}
-    assert _one(db, "SELECT count(*) FROM ledger") == 0
+    assert _one(db, "SELECT count(*) FROM ledger WHERE stage <> 'too_large'") == 0
+    assert _one(db, "SELECT count(*) FROM ledger WHERE stage = 'too_large'") == _file_count()
     assert _one(db, "SELECT count(*) FROM traces") == 0
+
+    again = run(archive.store, db, memory_ceiling=1)
+
+    assert again.harnesses["claude-code"]["skipped"] == 3
+    assert run(archive.store, db, memory_ceiling=1 << 40).traces_processed == 3
 
 
 def test_traces_that_fit_the_budget_only_one_at_a_time_all_load(
@@ -474,7 +516,7 @@ def test_traces_that_fit_the_budget_only_one_at_a_time_all_load(
 ) -> None:
     largest = max(sum(len(c.data) for c in fixture_captures(name)) for name in FIXTURE_NAMES)
 
-    summary = run(archive.store, db, workers=3, memory_budget=MEMORY_FACTOR * largest)
+    summary = run(archive.store, db, workers=3, memory_budget=PEAK_FACTOR * largest)
 
     assert (summary.traces_processed, summary.failures) == (3, {})
 
@@ -535,3 +577,33 @@ def test_a_trace_whose_worker_died_is_tried_once_more_on_its_own() -> None:
     pool = _DyingPool(BrokenProcessPool(), BrokenProcessPool())
     again = _result(pool, pool.submit(), ("claude-code", "1", None))  # type: ignore[arg-type]
     assert again == Prepared(error="BrokenProcessPool")
+
+
+def test_a_claude_code_trace_copied_to_another_device_is_a_duplicate(
+    db: psycopg.Connection, tmp_path: Path
+) -> None:
+    archive = Archive(tmp_path / "archive")
+    files = archive.add_fixture("subagent", "mbp")
+    archive.add_fixture("subagent", "mbp25")
+    archive.publish()
+
+    summary = run(archive.store, db)
+
+    assert summary.failures == {}
+    assert summary.harnesses["claude-code"] == {
+        "processed": 1,
+        "skipped": 0,
+        "failed": 0,
+        "duplicate": 1,
+        "refused": 0,
+    }
+    assert _one(db, "SELECT count(*) FROM traces") == 1
+    copies = "SELECT count(*) FROM ledger WHERE device_id = 'mbp25' AND stage = 'copy'"
+    assert _one(db, copies) == len(files)
+    held = """
+        SELECT count(*) FROM capture_sessions JOIN sessions USING (session_id)
+        WHERE capture_sessions.device_id = 'mbp25' AND sessions.session_id ~ '^mbp/'
+    """
+    assert _one(db, held) == len(files)
+    again = run(archive.store, db)
+    assert (again.traces_processed, again.traces_skipped, again.failures) == (0, 2, {})

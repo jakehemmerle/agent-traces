@@ -34,10 +34,29 @@ mount the bucket's dataset, about 0.45 s, while overlapping requests take about
   selection returns them, whatever order the workers finish in. The database
   therefore ends in the same state as a serial run would leave it.
 
+Memory
+------
+
 The traces held at once, from their submission until their load ends, share a
-memory budget. A trace's cost is its decoded size times ``MEMORY_FACTOR``, and
-a compressed file counts as ``ZSTD_RATIO`` times its size. A trace that costs
-more than the whole budget fails with ``TraceTooLarge`` before it is fetched.
+memory budget, half of the memory that the run may use by default
+(``memory_available``). A trace's cost is its estimated decoded size times
+``PEAK_FACTOR`` (``trace_cost``). A trace that costs more than the budget runs
+alone. A trace that costs more than the ceiling, the memory available less
+``MEMORY_RESERVE``, cannot run at all: the run records a ``too_large`` ledger
+row for each of its captures and counts it as refused, not failed. The row's
+version names the estimate and the ceiling, so a larger container, or a new
+estimate, tries the trace again.
+
+Copies on several devices
+-------------------------
+
+A Codex file can have a copy on each device (ADR 0012). When the copies' bytes
+differ, the worker fetches each distinct copy and loads the one whose decoded
+content is longest. Every other copy must be a prefix of it, such as the same
+file before it continued on another device, or the same content compressed.
+Otherwise the trace fails with ``DivergedCopies``. The loader records each
+copy that it did not load, and a trace that is a copy of another trace counts
+as a duplicate, not a failure.
 """
 
 import ctypes
@@ -66,8 +85,9 @@ from obstore.store import LocalStore, ObjectStore, from_url
 from agent_traces import claude_code, codex
 from agent_traces.discover import discover
 from agent_traces.inventory import payload_key
-from agent_traces.load import load_trace
+from agent_traces.load import CaptureKey, load_trace, record_too_large
 from agent_traces.parallel import Inline, in_order
+from agent_traces.payload import decode
 from agent_traces.scrub import Capture, scrub, stage_version
 from agent_traces.selection import (
     Member,
@@ -85,17 +105,23 @@ log = logging.getLogger("agent_traces.run")
 WORKERS = 16
 # Threads that read Codex thread headers.
 THREAD_WORKERS = 32
-# The memory that the traces held at once may cost, by the estimate below. The
-# application container's limit is 16 GiB, and the workers, the Prefect server
-# and the main process need about 2 GiB besides.
-MEMORY_BUDGET = 8 << 30
+# What the workers' baselines, the Prefect server, and the main process need
+# besides the traces, of the memory that the run may use.
+MEMORY_RESERVE = 3 << 30
 # Peak bytes per decoded byte of a trace. A worker peaked at 10 to 12 times the
-# decoded size for traces of 55 MB to 389 MB (measured on 2026-12-03); the
-# parsed trace that the main process loads needs a share besides.
-MEMORY_FACTOR = 16
-# Decoded bytes per byte of a Zstandard payload. 43 Codex payloads measured on
-# 2026-12-03 decoded to 1.5 to 6.4 times their size.
-ZSTD_RATIO = 8
+# decoded size for Claude Code traces of 55 MB to 389 MB (measured on
+# 2026-12-03); the parsed trace that the main process loads needs a share besides.
+PEAK_FACTOR = 12
+# Decoded bytes per byte of a Zstandard payload. Of the 4,073 compressed Codex
+# payloads in the archive on 2026-12-03, those up to 16 MiB decoded to at most
+# 9.2 times their size, except 1% of those under 1 MiB, which decode to at most
+# 8.4 MiB. The 22 larger ones decoded to at most 4.23 times their size.
+ZSTD_RATIO = 9.5
+LARGE_ZSTD_RATIO = 4.5
+LARGE_ZSTD = 16 << 20
+# Names the estimate in the version of a too_large ledger row. Change it with
+# the estimate.
+ESTIMATE_VERSION = "2"
 # The main process gives freed memory back after a trace that cost at least this.
 _TRIM_COST = 256 << 20
 # How often the run logs its progress, in seconds.
@@ -106,8 +132,8 @@ class PayloadMismatch(Exception):
     """A fetched payload's length or SHA-256 differs from its inventory entry."""
 
 
-class TraceTooLarge(Exception):
-    """A trace's estimated memory exceeds the run's budget, so the run does not fetch it."""
+class DivergedCopies(Exception):
+    """The copies of one file on several devices differ, and none holds all the others."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -117,7 +143,8 @@ class Harness:
     name: str
     parser_version: str
     parse: Callable[[Sequence[SourceFile], str], ParsedTrace]
-    select: Callable[[psycopg.Connection, str, str], list[SelectedTrace]]
+    # (conn, scrub version, parser version, refusal version) -> traces
+    select: Callable[[psycopg.Connection, str, str, str], list[SelectedTrace]]
 
 
 HARNESSES: tuple[Harness, ...] = (
@@ -147,7 +174,9 @@ class Summary:
     traces_skipped: int
     # Error class name -> number of traces that failed with it.
     failures: dict[str, int] = field(default_factory=dict)
-    # Harness -> the number of its traces "processed", "skipped", and "failed".
+    # Harness -> the number of its traces "processed", "skipped", "failed",
+    # "duplicate" (a copy of another trace, not loaded), and "refused" (too
+    # large for the run's memory, recorded and not tried again).
     harnesses: dict[str, dict[str, int]] = field(default_factory=dict)
     # "<harness> <error class> <harness version>" -> number of traces that a
     # parser's format error failed. The version is "none" when the file names
@@ -162,36 +191,94 @@ def _payload(store: ObjectStore, device_id: str, m: Member) -> bytes:
     return data
 
 
-def _fetch(store: ObjectStore, trace: SelectedTrace) -> list[Capture]:
-    return [
-        Capture(
-            device_id=trace.device_id,
-            capture_id=m.capture_id,
-            source_id=m.source_id,
-            harness=trace.harness,
-            relative_path=m.relative_path,
-            data=_payload(store, trace.device_id, m),
+def _choose(store: ObjectStore, m: Member) -> tuple[Member, bytes]:
+    """Return the capture of a file to load, among its copies, and its payload.
+
+    Copies with the same bytes need one fetch. Otherwise the copy with the
+    longest decoded content wins, and the smallest hash breaks a tie, so the
+    choice does not depend on the order of the devices.
+    """
+    distinct: dict[str, Member] = {}
+    for c in m.captures:
+        distinct.setdefault(c.sha256, c)
+    if len(distinct) == 1:
+        return m, _payload(store, m.device_id, m)
+    fetched = []
+    for c in distinct.values():
+        data = _payload(store, c.device_id, c)
+        fetched.append((c, data, decode(data)))
+    best, data, content = min(fetched, key=lambda f: (-len(f[2]), f[0].sha256))
+    if not all(content.startswith(other) for _, _, other in fetched):
+        raise DivergedCopies(f"the copies of capture {best.capture_id} diverge")
+    return best, data
+
+
+def _fetch(
+    store: ObjectStore, trace: SelectedTrace
+) -> tuple[list[Capture], dict[str, tuple[CaptureKey, ...]]]:
+    """Fetch the capture to load of each member, and name the copies it stands for.
+
+    The copies are keyed by the chosen capture's SHA-256.
+    """
+    captures = []
+    copies = {}
+    for m in trace.members:
+        chosen, data = _choose(store, m)
+        captures.append(
+            Capture(
+                device_id=chosen.device_id,
+                capture_id=chosen.capture_id,
+                source_id=chosen.source_id,
+                harness=trace.harness,
+                relative_path=chosen.relative_path,
+                data=data,
+            )
         )
-        for m in trace.members
-    ]
+        copies[chosen.sha256] = tuple(
+            (c.device_id, c.capture_id) for c in m.captures if c is not chosen
+        )
+    return captures, copies
 
 
 def _decoded_size(m: Member) -> int:
-    """Estimate the decoded size of a member's payload from its path and length."""
-    return m.byte_length * (ZSTD_RATIO if m.relative_path.endswith(b".zst") else 1)
+    """Estimate the decoded size of a capture's payload from its path and length."""
+    if not m.relative_path.endswith(b".zst"):
+        return m.byte_length
+    return int(
+        max(
+            LARGE_ZSTD_RATIO * m.byte_length,
+            min(ZSTD_RATIO * m.byte_length, ZSTD_RATIO * LARGE_ZSTD),
+        )
+    )
 
 
 def trace_cost(trace: SelectedTrace) -> int:
-    """Estimate the memory that processing ``trace`` needs at its peak."""
-    return MEMORY_FACTOR * sum(_decoded_size(m) for m in trace.members)
+    """Estimate the memory that processing ``trace`` needs at its peak.
+
+    A file whose copies differ counts as its largest copy. The worker holds
+    every distinct copy, decoded, only while it chooses one, which needs far
+    less than parsing the chosen copy.
+    """
+    return PEAK_FACTOR * sum(max(map(_decoded_size, m.captures)) for m in trace.members)
+
+
+def memory_available() -> int:
+    """Return the memory that the run may use: its cgroup's limit, or the host's memory."""
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+    except OSError:
+        limit = "max"
+    if limit.isdigit():
+        return int(limit)
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 
 
 def _read_codex_threads(
     store: ObjectStore,
     conn: psycopg.Connection,
     failures: Counter[str],
+    memory_budget: int,
     workers: int = THREAD_WORKERS,
-    memory_budget: int = MEMORY_BUDGET,
 ) -> None:
     """Record the spawning thread of each Codex thread that has no codex_threads row.
 
@@ -245,6 +332,8 @@ class Prepared:
     """
 
     parsed: ParsedTrace | None = None
+    # The chosen capture's SHA-256 -> the other captures of the same file.
+    copies: Mapping[str, tuple[CaptureKey, ...]] = field(default_factory=dict)
     error: str | None = None
     harness_version: str | None = None
 
@@ -285,8 +374,11 @@ def _prepare(harness_name: str, parser_version: str, trace: SelectedTrace) -> Pr
     """Fetch, scrub, and parse one trace. Runs in a worker."""
     assert _store is not None, "the worker has no store"
     try:
-        scrubbed = scrub(_fetch(_store, trace))
-        return Prepared(parsed=_BY_NAME[harness_name].parse(scrubbed.files, parser_version))
+        captures, copies = _fetch(_store, trace)
+        scrubbed = scrub(captures)
+        del captures
+        parsed = _BY_NAME[harness_name].parse(scrubbed.files, parser_version)
+        return Prepared(parsed=parsed, copies=copies)
     except Exception as error:
         return Prepared(error=type(error).__name__, harness_version=_version_of(error))
     finally:
@@ -356,7 +448,8 @@ def run(
     parser_version: str | None = None,
     parser_versions: Mapping[str, str] | None = None,
     workers: int = WORKERS,
-    memory_budget: int = MEMORY_BUDGET,
+    memory_budget: int | None = None,
+    memory_ceiling: int | None = None,
 ) -> Summary:
     """Discover new captures, then process each trace of each harness that needs it.
 
@@ -365,21 +458,31 @@ def run(
     the harnesses that it names. ``conn`` must not be inside a transaction.
     ``workers`` processes prepare the traces, and zero prepares them in this
     process. ``memory_budget`` bounds the estimated memory of the traces held
-    at once.
+    at once, and ``memory_ceiling`` the estimated memory of one trace. Both
+    default to a share of ``memory_available()``.
     """
     versions = {h.name: parser_version or h.parser_version for h in HARNESSES}
     versions |= parser_versions or {}
+    available = memory_available()
+    budget = available // 2 if memory_budget is None else memory_budget
+    ceiling = available - MEMORY_RESERVE if memory_ceiling is None else memory_ceiling
+    refusal_version = f"{ESTIMATE_VERSION}/{ceiling}"
     found = discover(store, conn)
     failures: Counter[str] = Counter()
-    _read_codex_threads(store, conn, failures, memory_budget=memory_budget)
+    _read_codex_threads(store, conn, failures, budget)
     scrub_version = stage_version()
     with conn.transaction():
         traces = [
             (h, trace)
             for h in HARNESSES
-            for trace in h.select(conn, scrub_version, versions[h.name])
+            for trace in h.select(conn, scrub_version, versions[h.name], refusal_version)
         ]
-    counts = {h.name: Counter({"processed": 0, "skipped": 0, "failed": 0}) for h in HARNESSES}
+    counts = {
+        h.name: Counter(
+            dict.fromkeys(("processed", "skipped", "failed", "duplicate", "refused"), 0)
+        )
+        for h in HARNESSES
+    }
     format_errors: Counter[str] = Counter()
 
     def fail(harness: Harness, trace: SelectedTrace, error: str, version: str | None) -> None:
@@ -393,8 +496,20 @@ def run(
     for harness, trace in traces:
         if not trace.pending:
             counts[harness.name]["skipped"] += 1
-        elif trace_cost(trace) > memory_budget:
-            fail(harness, trace, TraceTooLarge.__name__, None)
+        elif trace_cost(trace) > ceiling:
+            record_too_large(
+                conn,
+                [(c.device_id, c.capture_id) for m in trace.members for c in m.captures],
+                refusal_version,
+            )
+            counts[harness.name]["refused"] += 1
+            log.warning(
+                "%s trace %s is refused: it may need %d GiB, more than the %d GiB available",
+                harness.name,
+                trace.name,
+                trace_cost(trace) >> 30,
+                ceiling >> 30,
+            )
         else:
             work.append((harness, trace))
 
@@ -409,7 +524,7 @@ def run(
             lambda item: pool.submit(*args(item)),
             work,
             cost=lambda item: trace_cost(item[1]),
-            budget=memory_budget,
+            budget=budget,
             window=64 * max(workers, 1),
         )
         for item, future in results:
@@ -419,15 +534,16 @@ def run(
                 fail(harness, trace, prepared.error or "UnknownError", prepared.harness_version)
             else:
                 try:
-                    load_trace(conn, prepared.parsed)
+                    loaded = load_trace(conn, prepared.parsed, prepared.copies)
                 except Exception as error:
                     fail(harness, trace, type(error).__name__, None)
                 else:
-                    counts[harness.name]["processed"] += 1
+                    counts[harness.name]["processed" if loaded else "duplicate"] += 1
                     log.info(
-                        "%s trace %s loaded from %d files",
+                        "%s trace %s %s from %d files",
                         harness.name,
                         trace.name,
+                        "loaded" if loaded else "is a duplicate",
                         len(trace.members),
                     )
             # Free the parsed trace before the next one, since its budget is released.
