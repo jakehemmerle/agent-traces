@@ -19,3 +19,4 @@ Files are named `NNNN-kebab-title.md`. Numbers are never reused. Each record has
 | [0011](0011-application-container.md) | Application container: archive access, secrets, schedule, and UI | proposed |
 | [0012](0012-copies-across-devices.md) | Copies of a session on several devices | proposed |
 | [0013](0013-trace-memory.md) | Memory of the process stage, and traces too large for it | proposed |
+| [0014](0014-claude-code-formats.md) | Claude Code formats in the archive | proposed |

@@ -61,6 +61,16 @@ A session file can be on several devices, when one device's directory was copied
 - **Claude Code.** A session id keeps its device. A trace whose files another trace already holds is a duplicate, and a file that another trace holds is left out of the trace, unless the trace needs it, which fails the trace with `SharedContent`.
 - **Records.** A capture that is not loaded because another capture holds its content gets a `copy` ledger row. `capture_sessions` maps every capture to the session that holds its content, so `SELECT device_id FROM capture_sessions WHERE session_id = ...` lists the devices that held a session.
 
+## Claude Code sessions
+
+[ADR 0014](docs/adr/0014-claude-code-formats.md) records how the parser reads the Claude Code files in the archive, measured on every selected trace on 2026-12-03.
+
+- **Versions.** The parser knows the families 2.0 and 2.1, each with its own table of line types (`claude_code.FORMATS`). Every type is read or listed as ignored with the reason. Another family, or a type that the line's family does not list, fails the trace with an error that names it.
+- **Ignored lines.** Lines such as `progress`, `summary`, and `file-history-snapshot` give no rows. They stay in `raw_events`, and a message whose parent is one of them points at that line's parent.
+- **Parents.** A parent link resolves only to an earlier line of the same file. Otherwise the message has no parent.
+- **Copies.** A line copied from another session gives message rows with `is_copied_context`, and no tool call, usage, or compaction.
+- **Files without a version.** A file with only lines that no version reads, such as `summary` lines, is a session with no messages. Selection leaves out a file whose newest capture is empty, because no session row can point into it.
+
 ## Codex sessions
 
 The flow parses Codex session files next to Claude Code ones, into the same tables. [ADR 0009](docs/adr/0009-codex-sessions.md) records the mapping and the facts it rests on.
@@ -149,7 +159,9 @@ rm -r tests/fixtures/claude-code/fork
 nix develop -c uv run python -m agent_traces.skeleton ~/.claude/projects/PROJECT/SESSION.jsonl tests/fixtures/claude-code/fork
 ```
 
-The tool also reads `SESSION/subagents/*.jsonl` next to that file. It prints the key names that it replaced to stderr. Add a key to the rules in `src/agent_traces/skeleton.py` only if its value can never hold transcript content. The tool refuses to write anything if the structural counts of its output differ from those of its input. Keep the source path out of commits.
+The tool also reads `SESSION/subagents/*.jsonl` next to that file. It prints the key names that it replaced to stderr. Add a key to the rules in `src/agent_traces/skeleton.py` only if its value can never hold transcript content. The tool refuses to write anything if the structural counts or the parsed rows of its output differ from those of its input. Keep the source path out of commits.
+
+The fixtures `v2-0`, `progress`, and `late-types` come from sessions in the production archive. `skeleton.build_lines` takes a session's lines in memory and `skeleton.write` writes the fixture, so they were made inside the application container from the bucket's objects, and only the tool's output left the server.
 
 `tests/test_fixtures.py` guards the committed fixtures without running the tool. It checks that every key and every string is an allowlisted name or value, a generated placeholder, a fake id, or a shifted timestamp. It also checks that each fixture still matches the structural counts in its `profile.json`.
 
