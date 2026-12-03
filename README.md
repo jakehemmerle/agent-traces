@@ -25,6 +25,20 @@ nix develop -c uv run alembic upgrade head
 
 To undo every migration, run `alembic downgrade base` the same way.
 
+## Mirror the archive
+
+The command `agent_traces.mirror` is the first stage of the daily flow. It copies new captures from the raw archive directory into the object store, then writes one numbered inventory that lists them. It only reads the archive, never lists the bucket, and never replaces an object. [ADR 0007](docs/adr/0007-mirror-job.md) explains how it knows what it already copied and why every crash leaves the bucket in a state that the next run finishes.
+
+```sh
+export ARCHIVE_DIR=/path/to/archive        # holds raw/<device>/<source>/versions/<capture>/
+export OBJECT_STORE_URL='s3://BUCKET'      # or a local directory path
+nix develop -c uv run python -m agent_traces.mirror
+```
+
+`MIRROR_HARNESSES` names the archive harnesses to copy, separated by commas. It defaults to `claude,codex`, the first production copy, and `*` copies every harness. A run handles at most `MIRROR_MAX_CAPTURES` new captures, 100,000 by default, and then reports `"complete": false`. Repeat the command until a run reports `"complete": true`.
+
+The command prints a JSON summary with counts, the inventory it wrote, and failures by error class. It exits with 1 if any capture failed, for example a payload that does not match its manifest, and with 2 if the run itself failed. A failed capture is not listed, so the next run tries it again.
+
 ## Run the flow
 
 The command `agent_traces.run` processes an archive once. It reads the new inventories from the object store, then scrubs, parses, and loads each Claude Code trace that needs it. [ADR 0006](docs/adr/0006-inventory-format.md) describes the inventories and the rules that choose a trace.
