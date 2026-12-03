@@ -12,3 +12,4 @@ Files are named `NNNN-kebab-title.md`. Numbers are never reused. Each record has
 | [0004](0004-orchestration-and-environments.md) | Orchestration and environments | accepted |
 | [0005](0005-test-database.md) | Test database | proposed |
 | [0006](0006-inventory-format.md) | Inventory format and discovery | proposed |
+| [0007](0007-mirror-job.md) | Mirror job state and writes | proposed |
