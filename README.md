@@ -49,7 +49,9 @@ export DATABASE_URL='postgresql://USER@HOST/DATABASE'
 nix develop -c uv run python -m agent_traces.run
 ```
 
-The command prints a JSON summary: inventories read, captures discovered, traces processed, traces skipped, and failures by error class. It exits with 1 if any trace failed. A failed trace gets no ledger row, so the next run tries it again.
+The command prints a JSON summary: inventories read, captures discovered, traces processed, traces skipped, failures by error class, the processed, skipped, and failed traces of each harness, and the parsers' format errors by harness, error class, and harness version. It exits with 1 if any trace failed. A failed trace gets no ledger row, so the next run tries it again.
+
+The run keeps many bucket requests in flight, because a request to the Incus bucket that overlaps no other one waits about 0.45 s for Incus to mount the bucket's dataset ([measurements](infra/targets/incus/README.md#measurements)). Threads read the Codex thread headers. Worker processes (`run.WORKERS`, 16) fetch, scrub, and parse the traces, and the main process loads each one in its own transaction, in the order that selection returns them, whatever order the workers finish in. The traces held at once share a memory budget (`run.MEMORY_BUDGET`, 8 GiB) by an estimate of 16 bytes per decoded byte. A trace whose estimate exceeds the whole budget fails with `TraceTooLarge` before it is fetched, so the run stays within the application container's 16 GiB.
 
 ## Codex sessions
 
