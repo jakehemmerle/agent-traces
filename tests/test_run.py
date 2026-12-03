@@ -325,6 +325,21 @@ def test_other_sources_are_recorded_but_never_fetched(
     assert _one(db, "SELECT count(*) FROM sessions") == _file_count()
 
 
+def test_an_empty_session_file_is_never_fetched_and_never_fails(
+    db: psycopg.Connection, archive: Archive
+) -> None:
+    empty = "00000000-0000-4000-8000-00000000e000"
+    # The payload is left out of the store, so a fetch would fail the trace.
+    archive.add("device-empty", f"project-1/{empty}.jsonl", b"", payload=False)
+    archive.publish()
+
+    summary = run(archive.store, db)
+
+    assert summary.failures == {}
+    assert (summary.traces_processed, summary.traces_skipped) == (3, 0)
+    assert _one(db, "SELECT count(*) FROM sessions WHERE session_id LIKE 'device-empty/%'") == 0
+
+
 def test_a_missing_sequence_stops_the_run_until_it_exists(
     db: psycopg.Connection, tmp_path: Path
 ) -> None:

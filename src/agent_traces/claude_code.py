@@ -44,8 +44,8 @@ Each version family, "major.minor", has its own table of line types
 reason, and an unknown type fails the trace. A line without a version is read
 with the version of the nearest earlier line that has one, or else the first
 version in the file. A file with no version at all holds only lines that no
-version reads, such as an empty file or one with only ``summary`` lines. It
-gives a session with no messages.
+version reads, such as one with only ``summary`` lines. It gives a session
+with no messages. Selection never passes an empty file.
 """
 
 import re

@@ -10,7 +10,10 @@ capture are never fetched. ADR 0003 says that the archive holds databases with
 login tables, so this rule keeps them out of every later stage.
 
 A trace is one main file plus its subagent files, grouped by device and by the
-session id in the path. Each member contributes its newest capture, by capture
+session id in the path. A file whose newest capture is empty is left out: it
+holds no line, so no session row can point at it. Claude Code creates such a
+file when a session starts, and 74 sessions in the archive on 2026-12-03 never
+wrote to theirs. Each member contributes its newest capture, by capture
 time, with the later inventory position as the tie-break. A trace needs work
 when any member's newest capture lacks a ledger row for ``scrub`` at the
 current scrub version or for ``parse`` at the current parser version.
@@ -160,6 +163,7 @@ SELECT
     n.sha256,
     n.byte_length
 FROM newest AS n
+WHERE n.byte_length > 0
 ORDER BY n.device_id, n.session, n.relative_path
 """.replace("SETTLED", _settled("n"))
 
