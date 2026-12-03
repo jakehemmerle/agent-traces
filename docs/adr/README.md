@@ -15,3 +15,5 @@ Files are named `NNNN-kebab-title.md`. Numbers are never reused. Each record has
 | [0007](0007-mirror-job.md) | Mirror job state and writes | proposed |
 | [0008](0008-object-store-tls.md) | Object store TLS on the Incus target | proposed |
 | [0009](0009-codex-sessions.md) | Codex sessions | proposed |
+| [0010](0010-application-image.md) | Application image build and delivery | proposed |
+| [0011](0011-application-container.md) | Application container: archive access, secrets, schedule, and UI | proposed |

@@ -1,17 +1,18 @@
 # Deploy the Incus target
 
-This OpenTofu root creates the project's storage, its Postgres container, and the databases inside it on the Incus host `gpu`. It talks to `incusd` over the local unix socket and to Postgres over `incusbr0`, so you run every command on the Incus host itself. The state lives in `infra/targets/incus/terraform.tfstate` in the clone at `~/ws/code/personal/agent-traces` on `gpu`, and nowhere else.
+This OpenTofu root creates the project's storage, its Postgres container, the databases inside it, and the application container on the Incus host `gpu`. It talks to `incusd` over the local unix socket and to Postgres over `incusbr0`, so you run every command on the Incus host itself. The state lives in `infra/targets/incus/terraform.tfstate` in the clone at `~/ws/code/personal/agent-traces` on `gpu`, and nowhere else.
 
 The root creates these resources:
 
 - The ZFS storage pool `agent-traces` on the dataset `storage/private/incus-agent-traces`.
 - The storage bucket `raw` with the keys `mirror` (role `admin`) and `etl` (role `read-only`).
-- The custom volumes `postgres-data` and `postgres-secrets`.
+- The custom volumes `postgres-data`, `postgres-secrets`, and `app-secrets`.
 - The profile `agent-traces`, with the root disk on the pool and a NIC on `incusbr0`.
 - The OCI container `agent-traces-postgres`, from `postgres:17` on Docker Hub, at the fixed address `10.77.0.10`.
 - In Postgres, the databases `traces_prod`, `traces_dev`, and `prefect`, each owned by a login role of the same name ([ADR 0004](../../../docs/adr/0004-orchestration-and-environments.md)). No other role but the superuser can connect to a database, and `pg_trgm` exists in `prefect`.
+- The OCI container `agent-traces-app`, from the application image, at the fixed address `10.77.0.11`, once an image is imported ([Run the application](#run-the-application)).
 
-It manages no existing resource: not the `default` pool, not `incusbr0`, and no other instance. The application container is not defined yet. Its place is [`app.tf`](app.tf).
+It manages no existing resource: not the `default` pool, not `incusbr0`, and no other instance.
 
 ## Check the host first
 
@@ -52,7 +53,7 @@ nix develop -c tofu -chdir=infra/targets/incus output -raw database_url | some-c
 |---|---|
 | `object_store_url` | `s3://raw`. |
 | `database_url` | The `traces_prod` database as the `traces_prod` role. Sensitive. |
-| `image` | The application image. Empty for now. |
+| `image` | The application image's Incus alias, such as `agent-traces-app/f40f06e1634c`. `import-image.sh` writes it to `image.auto.tfvars`. |
 | `object_store_endpoint` | Where the bucket server listens, `https://10.77.0.1:8555`. |
 | `object_store_region` | `us-east-1`. Incus accepts any region. |
 | `object_store_ca` | The PEM certificate that the bucket server presents. Not secret. |
@@ -91,7 +92,7 @@ An Incus bucket also refuses the bulk delete call, `POST ?delete`, with `400` ("
 
 ## Migrate the databases
 
-Each environment migrates its own database as its own role:
+The application container migrates `traces_prod` each time it starts. To migrate by hand, each environment migrates its own database as its own role:
 
 ```sh
 DATABASE_URL="$(nix develop -c tofu -chdir=infra/targets/incus output -raw database_url)" \
@@ -139,6 +140,66 @@ An idle bucket no longer costs tens of seconds. Every request that has no other 
 
 During the scrub of 2026-12-01, the same pool creation took 376 s, a bucket and its key 106 s, and the first request to an idle bucket 25 to 29 s ([ADR 0003](../../../docs/adr/0003-raw-collection.md)). The scrub, not the bucket, caused those times.
 
+## Run the application
+
+The container `agent-traces-app` runs the Prefect server and serves the daily flow ([ADR 0011](../../../docs/adr/0011-application-container.md)). Its entrypoint migrates `traces_prod` to head, starts the server on `127.0.0.1:4200` inside the container, and then serves `agent-traces/daily`, at 05:00 America/Chicago, one run at a time. SIGTERM, which `incus stop` sends, stops both processes.
+
+- **Bucket.** A `proxy` device with `bind=instance` listens on `127.0.0.1:8555` inside the container and connects to `10.77.0.1:8555` from the host, so TLS verifies against `object_store_ca` ([ADR 0008](../../../docs/adr/0008-object-store-tls.md)).
+- **Archive.** The archive is mounted read-only at `/srv/archive` with `shift=true`, an idmapped mount. The entrypoint runs as uid 989 and gid 982, the archive owner's ids, so it reads the 0700 tree without a change to its owner or mode, in an unprivileged container.
+- **UI.** A second `proxy` device puts the server on the host's `127.0.0.1:4200`. Nothing on the tailnet, the LAN, or the bridge reaches it.
+- **Start.** Neither container starts at boot. The `ws` unit `agent-traces-containers.service` starts Postgres and then the application once the storage key is loaded.
+
+### Rebuild and redeploy the application
+
+After a merge that changes the pipeline, on `gpu`:
+
+```sh
+cd ~/ws/code/personal/agent-traces
+git pull --ff-only
+nix develop -c infra/targets/incus/import-image.sh
+nix develop -c tofu -chdir=infra/targets/incus plan -out=tfplan
+nix develop -c tofu -chdir=infra/targets/incus apply tfplan
+rm infra/targets/incus/tfplan
+```
+
+`import-image.sh` builds `.#app-incus-image` from the commit at `HEAD`, imports it unless Incus already holds it, names it `agent-traces-app/<first 12 hex of its fingerprint>`, and writes the name to `image.auto.tfvars`, which `plan` reads. The name changes only when the image's bytes change: a commit that changes only the docs or the infrastructure keeps the name. A new image replaces the container; a run in progress stops and the next scheduled run redoes it. The new container's entrypoint runs the migrations before the flow can start. A build takes about a minute.
+
+To roll back, write an older alias into `image.auto.tfvars` and apply. `incus image list agent-traces-app` lists the imported images; delete old ones with `incus image delete`. A schema change is not rolled back.
+
+### Check the container
+
+```sh
+incus exec agent-traces-app --user 989 --group 982 --cwd /tmp -- python -m agent_traces.app check
+nix develop -c tofu -chdir=infra/targets/incus output -json \
+  | incus exec agent-traces-app --user 989 --group 982 --cwd /tmp -- \
+      python -m agent_traces.smoke --endpoint https://127.0.0.1:8555
+```
+
+The first reads every setting from its file, opens the bucket with each key, lists the archive, and connects to both databases. The second runs the [smoke test](#check-the-deployment) through the container's proxy device.
+
+### Open the UI
+
+From a Mac:
+
+```sh
+ssh -N -L 4200:127.0.0.1:4200 gpu
+```
+
+Then open `http://127.0.0.1:4200`. Keep local port 4200: the UI calls the API at the address that the server announces, `http://127.0.0.1:4200/api`.
+
+### Start a run and read it
+
+```sh
+p='incus exec agent-traces-app --user 989 --group 982 --cwd /tmp --env PREFECT_API_URL=http://127.0.0.1:4200/api --'
+$p prefect deployment run agent-traces/daily     # start a run now
+$p prefect flow-run ls --limit 5                 # recent and scheduled runs
+$p prefect flow-run logs <flow-run-id>           # one run's log
+incus console agent-traces-app --show-log        # the entrypoint's own output
+incus info agent-traces-app | grep -A3 Memory    # memory now and at peak
+```
+
+The logs hold one JSON summary per mirror run and one for the process stage: counts, ids, and error class names.
+
 ## Variables
 
 | Variable | Default | Meaning |
@@ -149,7 +210,13 @@ During the scrub of 2026-12-01, the same pool creation took 376 s, a bucket and 
 | `object_store_region` | `us-east-1` | Region that S3 clients sign requests for. |
 | `incus_server_certificate` | `/var/lib/incus/server.crt` | Path of the certificate that the bucket server presents. |
 | `postgres_address` | `10.77.0.10` | Fixed address of the Postgres container on `incusbr0`. |
-| `image` | empty | Image reference of the application container. |
+| `image` | empty | Incus alias of the application image. Empty means no application container. |
+| `app_address` | `10.77.0.11` | Fixed address of the application container on `incusbr0`. |
+| `app_memory_limit` | `16GiB` | Memory limit of the application container. |
+| `archive_source` | `/srv/storage/agent-traces` | Host path of the raw archive, mounted read-only. |
+| `archive_uid`, `archive_gid` | `989`, `982` | Ids of the archive's owner, the host user `agent-traces`. The application runs as them. |
+| `flow_cron`, `flow_timezone` | `0 5 * * *`, `America/Chicago` | When the daily flow runs. Keep the zone equal to the host's. |
+| `prefect_host_port` | `4200` | Port of the Prefect UI and API on the host's loopback. |
 
 To override a default, pass `-var 'name=value'` to `plan`. The `.gitignore` excludes `*.tfvars` files, so a local `terraform.tfvars` file stays out of Git.
 
@@ -160,7 +227,8 @@ The root creates six secrets: the Postgres superuser password, a password for ea
 - **State.** `infra/targets/incus/terraform.tfstate` holds all six in plain text. The `.gitignore` excludes it. Keep it on the Incus host, and never commit or copy it to another machine.
 - **Plan file.** `tfplan` also holds them in plain text. The `.gitignore` excludes it. Delete it after the apply.
 - **The `postgres-secrets` volume.** It holds the superuser password in the file `postgres-password`, owned by uid 999 with mode `0400`. The container mounts the volume read-only at `/run/secrets`.
-- **Postgres.** It stores each role's password as a SCRAM verifier. The role passwords never enter the container as files or environment values.
+- **Postgres.** It stores each role's password as a SCRAM verifier.
+- **The `app-secrets` volume.** It holds the `traces_prod` and `prefect` URLs with their passwords, both bucket keys, and the bucket CA, as files owned by the archive's uid with mode `0400`. The application container mounts it read-only at `/run/secrets` and finds each file through a `*_FILE` setting. No secret is an `environment.*` value, so `incus config show` prints none.
 - **Outputs.** `tofu output` masks the sensitive values. `-raw` and `-json` print them.
 
 ### Why the superuser password sits on a volume

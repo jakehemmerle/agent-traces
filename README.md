@@ -63,6 +63,46 @@ The flow parses Codex session files next to Claude Code ones, into the same tabl
 
 Each harness parses at its own parser version, so a new Codex parser version reruns only Codex traces.
 
+## Run the daily flow
+
+On `gpu`, the `agent-traces-app` container runs the self-hosted Prefect server and serves the flow `agent-traces/daily` (`agent_traces.flow`). The flow has two stages:
+
+1. **Mirror**, with the `mirror` bucket key: `agent_traces.mirror`, repeated until a run reports `complete`, or until a run reads no manifest that it did not fail on.
+2. **Process**, with the read-only `etl` bucket key: `agent_traces.run` against `DATABASE_URL`.
+
+The process stage runs even if the mirror stage failed. The flow fails if either stage failed or reported a failure, and its logs show each summary as JSON: counts, ids, and error class names, never a path or file content. Each stage is safe to repeat.
+
+The flow runs daily at 05:00 in the host's time zone, one hour after the devices sync, and one run at a time. A run missed while the containers were down stays scheduled in Prefect and runs at the next start. The entrypoint `agent_traces.app` migrates `DATABASE_URL` to head before it starts the server and the flow. [ADR 0011](docs/adr/0011-application-container.md) records these choices, and the [Incus README](infra/targets/incus/README.md#run-the-application) shows how to start a run, read its logs, and open the UI.
+
+## Configure from files
+
+Secrets reach the container as files ([ADR 0004](docs/adr/0004-orchestration-and-environments.md)). Every setting therefore follows one rule (`agent_traces.config`): a setting `NAME` comes from the environment value `NAME`, or from the file that `NAME_FILE` names, never both. A file's value is its content without one trailing newline.
+
+| Setting | Holds |
+|---|---|
+| `DATABASE_URL` | The traces database. Secret. |
+| `PREFECT_DATABASE_URL` | The Prefect server's database, as a `postgresql://` URL. Secret. |
+| `MIRROR_BUCKET_KEY`, `ETL_BUCKET_KEY` | A bucket key as the root outputs it, `{"access_key": "...", "secret_key": "..."}`. Secret. |
+| `OBJECT_STORE_URL`, `OBJECT_STORE_ENDPOINT`, `OBJECT_STORE_REGION` | The bucket and where it listens. |
+| `OBJECT_STORE_CA` | A PEM certificate to trust besides the system roots. |
+| `ARCHIVE_DIR`, `MIRROR_HARNESSES`, `MIRROR_MAX_CAPTURES` | The mirror stage, as [above](#mirror-the-archive). |
+| `FLOW_CRON`, `FLOW_TIMEZONE` | When the daily flow runs. The time zone is required. |
+
+The container sets only the `*_FILE` names for the secrets. The commands `agent_traces.mirror` and `agent_traces.run` still read `DATABASE_URL`, `OBJECT_STORE_CA_FILE`, and obstore's own `AWS_*` variables, as described below.
+
+To check a configuration without running the flow, run `python -m agent_traces.app check`. It opens the bucket with each key, lists the archive, and connects to both databases, and prints one result per check.
+
+## Build the application image
+
+The flake builds the application image for `linux/amd64`: Python 3.13, this package with its locked dependencies, Prefect, and gitleaks. Build it on `gpu`, which is `x86_64-linux`:
+
+```sh
+nix build .#app-incus-image   # the two tarballs that `incus image import` takes
+nix build .#app-oci-image     # a script that streams the same image as a Docker archive
+```
+
+[ADR 0010](docs/adr/0010-application-image.md) explains why Incus imports the image from local files instead of pulling it from a registry. The [Incus README](infra/targets/incus/README.md#rebuild-and-redeploy-the-application) has the rebuild sequence.
+
 ## Configure the object store
 
 `OBJECT_STORE_URL` alone opens a local directory. An S3 bucket needs five more values, which `obstore` reads from the environment. On `gpu`, the Incus root's outputs supply them ([its README](infra/targets/incus/README.md)):

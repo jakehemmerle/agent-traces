@@ -3,7 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    # uv2nix builds the image's Python environment from uv.lock (ADR 0009).
+    # uv2nix builds the image's Python environment from uv.lock (ADR 0010).
     pyproject-nix = {
       url = "github:pyproject-nix/pyproject.nix";
       inputs.nixpkgs.follows = "nixpkgs";

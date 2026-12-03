@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the application image from the checked-out commit and import it into
-# Incus on this host (ADR 0009). Then point the Incus root at it.
+# Incus on this host (ADR 0010). Then point the Incus root at it.
 #
 #   nix develop -c infra/targets/incus/import-image.sh
 #

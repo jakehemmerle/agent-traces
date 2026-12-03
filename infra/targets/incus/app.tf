@@ -1,4 +1,4 @@
-# Application container (ADR 0004, 0009 and 0010): the Prefect server and the
+# Application container (ADR 0004, 0010 and 0011): the Prefect server and the
 # daily flow in one OCI container, from the image that import-image.sh imports.
 
 locals {
