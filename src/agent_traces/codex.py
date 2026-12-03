@@ -8,7 +8,7 @@ and moves them to ``~/.codex/archived_sessions/`` when a thread is archived:
 
 A finished file is compressed with Zstandard and renamed to ``.jsonl.zst``.
 When a thread resumes, Codex writes a new segment file whose name adds a
-segment id. ADR 0008 describes what that does to the archive. ``segment_key``
+segment id. ADR 0009 describes what that does to the archive. ``segment_key``
 names a file by its thread id and segment id, which no rename or move changes,
 and each file's session id derives from that key, not from its source id.
 

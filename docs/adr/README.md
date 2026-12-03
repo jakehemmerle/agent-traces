@@ -14,3 +14,4 @@ Files are named `NNNN-kebab-title.md`. Numbers are never reused. Each record has
 | [0006](0006-inventory-format.md) | Inventory format and discovery | proposed |
 | [0007](0007-mirror-job.md) | Mirror job state and writes | proposed |
 | [0008](0008-object-store-tls.md) | Object store TLS on the Incus target | proposed |
+| [0009](0009-codex-sessions.md) | Codex sessions | proposed |

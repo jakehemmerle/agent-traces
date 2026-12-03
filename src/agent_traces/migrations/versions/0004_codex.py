@@ -4,7 +4,7 @@ Revision ID: 0004
 Revises: 0003
 Create Date: 2026-12-03
 
-ADR 0008 describes the Codex mapping.
+ADR 0009 describes the Codex mapping.
 
 - ``messages.turn_id`` names the Codex turn that a message belongs to. Codex
   is the only harness that groups messages into turns, so a column replaces a
