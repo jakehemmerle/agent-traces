@@ -48,7 +48,8 @@ Resumed segments:
 - `messages.turn_id` holds the turn. `sessions.harness_session_id` holds the thread id. A thread's second and later segments name the previous segment as parent, with no tool call. A subagent thread's first segment names the spawn call and the parent segment that holds it.
 - Messages come from `response_item` lines, one row per content block. `event_msg` lines give rows only for aborted turns. A completed item with a call's id gives the call's error state. Without one, the output text gives it where the tool writes an exit code. Otherwise it is null.
 - A person's fork of a thread is the root of its own trace, as a forked Claude Code session is.
-- The parser supports Codex 0.77 through 0.171 with one set of line and item tables. Any other version, or an unknown line, item, role, or block type, fails the trace.
+- The parser reads every 0.x version from 0.77 on with one set of line and item tables. An unknown line, item, role, or block type fails the trace, and so does an earlier version or another major version. On 2026-12-03, 63 versions from 0.77 to 0.172 shared one shape, and the two files of 0.172.0 used only known types. Codex ships a minor version every few days, and a version bound that someone raises after checking the type names guards nothing that the tables do not.
+- [0012](0012-copies-across-devices.md) makes a Codex session id independent of the device.
 
 ## Consequences
 
@@ -58,5 +59,6 @@ Resumed segments:
 - 17% of local tool calls have a null `is_error`, mostly code-mode `exec` calls whose output says only that the script finished.
 - `input_tokens` excludes cached tokens, as for Claude Code. A usage record with no model output before it in its file gives no row.
 - Older captures in the pre-rewrite shape, if the archive holds any as a file's newest capture, fail to parse until the parser learns that shape.
+- A later minor version that changes what a known type means, without a new type, parses without an error. Codex 0.172 forks a thread with a `history_base` in its `session_meta` line instead of copying the history. That changes nothing here, because a person's fork is the root of its own trace, but the next change of this kind can go unnoticed.
 - The compaction trigger is null, because the file does not record it.
 - A user fork keeps its `forked_from_id` only in `raw_events`.

@@ -49,9 +49,17 @@ export DATABASE_URL='postgresql://USER@HOST/DATABASE'
 nix develop -c uv run python -m agent_traces.run
 ```
 
-The command prints a JSON summary: inventories read, captures discovered, traces processed, traces skipped, failures by error class, the processed, skipped, and failed traces of each harness, and the parsers' format errors by harness, error class, and harness version. It exits with 1 if any trace failed. A failed trace gets no ledger row, so the next run tries it again.
+The command prints a JSON summary: inventories read, captures discovered, traces processed, traces skipped, failures by error class, the processed, skipped, failed, duplicate, and refused traces of each harness, and the parsers' format errors by harness, error class, and harness version. It exits with 1 if any trace failed. A failed trace gets no ledger row, so the next run tries it again. A duplicate or a refused trace is not a failure: it gets a ledger row that says why it was not loaded, and the next run skips it.
 
-The run keeps many bucket requests in flight, because a request to the Incus bucket that overlaps no other one waits about 0.45 s for Incus to mount the bucket's dataset ([measurements](infra/targets/incus/README.md#measurements)). Threads read the Codex thread headers. Worker processes (`run.WORKERS`, 16) fetch, scrub, and parse the traces, and the main process loads each one in its own transaction, in the order that selection returns them, whatever order the workers finish in. The traces held at once share a memory budget (`run.MEMORY_BUDGET`, 8 GiB) by an estimate of 16 bytes per decoded byte. A trace whose estimate exceeds the whole budget fails with `TraceTooLarge` before it is fetched, so the run stays within the application container's 16 GiB.
+The run keeps many bucket requests in flight, because a request to the Incus bucket that overlaps no other one waits about 0.45 s for Incus to mount the bucket's dataset ([measurements](infra/targets/incus/README.md#measurements)). Threads read the Codex thread headers. Worker processes (`run.WORKERS`, 16) fetch, scrub, and parse the traces, and the main process loads each one in its own transaction, in the order that selection returns them, whatever order the workers finish in. The traces held at once share a memory budget, half of the container's memory limit, by an estimate of 12 bytes per decoded byte (`run.trace_cost`). A trace above the budget runs alone. A trace whose estimate exceeds the limit less 3 GiB is refused before it is fetched: the run records a `too_large` ledger row for each of its files and counts it as refused. The row's version names the limit, so a container with more memory tries the trace again. [ADR 0013](docs/adr/0013-trace-memory.md) records the measurements.
+
+## Copies on several devices
+
+A session file can be on several devices, when one device's directory was copied to another ([ADR 0012](docs/adr/0012-copies-across-devices.md)). A file's bytes belong to one session.
+
+- **Codex.** A thread is one thread on every device, so a Codex session id has no device: `codex/<hash of the segment key>`. A trace holds the files of its threads from all devices, and each file loads from its copy with the longest decoded content. Every other copy must be a prefix of it, or the trace fails with `DivergedCopies`.
+- **Claude Code.** A session id keeps its device. A trace whose files another trace already holds is a duplicate, and a file that another trace holds is left out of the trace, unless the trace needs it, which fails the trace with `SharedContent`.
+- **Records.** A capture that is not loaded because another capture holds its content gets a `copy` ledger row. `capture_sessions` maps every capture to the session that holds its content, so `SELECT device_id FROM capture_sessions WHERE session_id = ...` lists the devices that held a session.
 
 ## Codex sessions
 
@@ -61,7 +69,8 @@ The flow parses Codex session files next to Claude Code ones, into the same tabl
 - **Renames.** Codex compresses a finished file to `.jsonl.zst` and moves an archived thread's files, so one file can have four source ids. Selection names a file by the thread id and segment id in its name, and takes the newest capture of that name. The scrub stage decompresses Zstandard payloads.
 - **Traces.** A trace is a root thread and every subagent thread under it. Before selection, the run reads the first line of one file of each new thread to learn its parent, and keeps it in `codex_threads`.
 - **Turns and segments.** `messages.turn_id` holds the Codex turn. Each file is one session, and `sessions.harness_session_id` holds its thread id. A resumed thread's later files continue the first one.
-- **Versions.** The parser knows Codex 0.77 to 0.171. Another version, or an unknown line or item type, fails the trace with an error that names it.
+- **Devices.** A thread copied to another device is one trace, loaded from the copy with the most content ([below](#copies-on-several-devices)).
+- **Versions.** The parser reads every Codex 0.x version from 0.77 on. An unknown line, item, role, or block type fails the trace with an error that names it and its version, and so does a version before 0.77 or a new major version.
 
 Each harness parses at its own parser version, so a new Codex parser version reruns only Codex traces.
 
