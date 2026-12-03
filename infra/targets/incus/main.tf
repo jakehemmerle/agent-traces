@@ -108,6 +108,17 @@ resource "incus_instance" "postgres" {
     "environment.POSTGRES_PASSWORD_FILE" = "${local.secrets_path}/${local.password_file}"
   }
 
+  # A fixed address keeps the database URLs valid across restarts. It
+  # overrides the profile's NIC of the same name.
+  device {
+    name = "eth0"
+    type = "nic"
+    properties = {
+      network        = local.network
+      "ipv4.address" = var.postgres_address
+    }
+  }
+
   device {
     name = "data"
     type = "disk"
@@ -139,7 +150,6 @@ resource "incus_instance" "postgres" {
     }
   }
 
-  # database_url needs the address that DHCP on the bridge hands out.
   wait_for {
     type = "ipv4"
   }

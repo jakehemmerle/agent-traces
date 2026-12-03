@@ -16,6 +16,24 @@ variable "object_store_endpoint" {
   default     = "https://10.77.0.1:8555"
 }
 
+variable "object_store_region" {
+  description = "Region that S3 clients sign requests for. Incus accepts any region."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "incus_server_certificate" {
+  description = "Path of the Incus server certificate on the host. The bucket endpoint presents it, so clients trust it as their CA."
+  type        = string
+  default     = "/var/lib/incus/server.crt"
+}
+
+variable "postgres_address" {
+  description = "Fixed IPv4 address of the Postgres container on incusbr0. It must be free in the bridge's subnet."
+  type        = string
+  default     = "10.77.0.10"
+}
+
 variable "image" {
   description = "Container image reference of the application. Empty until the image exists."
   type        = string
