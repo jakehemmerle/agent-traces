@@ -245,6 +245,16 @@ def test_nul_characters_are_removed_and_counted() -> None:
     assert scrubbed.redactions == {}
 
 
+def test_nul_bytes_before_a_line_are_dropped_and_counted() -> None:
+    lines = [{"type": "user", "n": 1}, {"type": "user", "n": 2}]
+    data = jsonl(lines).replace(b'{"type":"user","n":2}', b"\x00" * 5 + b'{"type":"user","n":2}')
+
+    scrubbed = scrub([capture("nul-prefix.jsonl", data)])
+
+    assert scrubbed.files[0].lines == tuple(lines)
+    assert scrubbed.nul_removed == 5
+
+
 @pytest.fixture
 def private_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the temporary directory at an empty folder, to see what the stage leaves."""

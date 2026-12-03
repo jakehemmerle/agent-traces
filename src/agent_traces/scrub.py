@@ -7,7 +7,8 @@ a harness parser such as ``claude_code.parse`` reads:
 
 1. Decompress a Zstandard payload (``agent_traces.payload``). Decode each
    line as a JSON object, and remove every NUL character from its
-   strings and keys. Postgres JSONB rejects ``\\u0000`` in a string.
+   strings and keys. Postgres JSONB rejects ``\\u0000`` in a string. NUL
+   bytes before a line's JSON are dropped too.
 2. Write each distinct string and key of the trace to its own file in a private
    temporary directory, and scan that directory with one gitleaks run. gitleaks
    sees the decoded string, so a private key that the file stores with ``\\n``
@@ -166,7 +167,13 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _read_lines(capture: Capture) -> list[dict[str, Any]]:
+def _read_lines(capture: Capture) -> tuple[list[dict[str, Any]], int]:
+    """Return a capture's lines, and the number of NUL characters that began a line.
+
+    A writer that stopped mid-file can leave a run of NUL bytes where it had
+    reserved space, and the next line written starts after them. Those NULs
+    are not part of the line, so they are dropped.
+    """
     try:
         data = decode(capture.data)
     except PayloadError as error:
@@ -179,15 +186,18 @@ def _read_lines(capture: Capture) -> list[dict[str, Any]]:
     # U+2028, which a JSON string may hold unescaped.
     raw_lines = text.removesuffix("\n").split("\n") if text else []
     lines = []
+    leading_nul = 0
     for line_no, raw in enumerate(raw_lines, 1):
+        stripped = raw.lstrip("\x00")
+        leading_nul += len(raw) - len(stripped)
         try:
-            line = json.loads(raw)
+            line = json.loads(stripped)
         except json.JSONDecodeError as error:
             raise ScrubError(f"{capture.path}:{line_no}: not JSON: {error.msg}") from None
         if not isinstance(line, dict):
             raise ScrubError(f"{capture.path}:{line_no}: not a JSON object")
         lines.append(line)
-    return lines
+    return lines, leading_nul
 
 
 def _finding(item: Any, count: int) -> _Finding:
@@ -372,7 +382,11 @@ def scrub(
         nul_removed += count
         return text.replace("\x00", "") if count else text
 
-    files = [[_map_strings(line, remove_nul) for line in _read_lines(c)] for c in captures]
+    files = []
+    for c in captures:
+        lines, leading_nul = _read_lines(c)
+        nul_removed += leading_nul
+        files.append([_map_strings(line, remove_nul) for line in lines])
     strings = sorted({s for lines in files for line in lines for s in _strings(line)})
     findings = _scan(_executable(gitleaks), config, strings)
 
