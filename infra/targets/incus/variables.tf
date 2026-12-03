@@ -35,7 +35,55 @@ variable "postgres_address" {
 }
 
 variable "image" {
-  description = "Container image reference of the application. Empty until the image exists."
+  description = "Incus image alias of the application, such as agent-traces-app/<fingerprint prefix>. import-image.sh writes it to image.auto.tfvars. Empty means no application container."
   type        = string
   default     = ""
+}
+
+variable "app_address" {
+  description = "Fixed IPv4 address of the application container on incusbr0. It must be free in the bridge's subnet."
+  type        = string
+  default     = "10.77.0.11"
+}
+
+variable "app_memory_limit" {
+  description = "Memory limit of the application container. The mirror holds up to 256 MiB of payloads, or one larger payload, at a time (ADR 0007)."
+  type        = string
+  default     = "16GiB"
+}
+
+variable "archive_source" {
+  description = "Host path of the raw archive. The application container mounts it read-only."
+  type        = string
+  default     = "/srv/storage/agent-traces"
+}
+
+variable "archive_uid" {
+  description = "Host uid that owns the raw archive (the agent-traces user on gpu). The application runs as this uid, so it can read the 0700 archive through the shifted mount."
+  type        = number
+  default     = 989
+}
+
+variable "archive_gid" {
+  description = "Host gid of the raw archive's owner."
+  type        = number
+  default     = 982
+}
+
+variable "flow_cron" {
+  description = "When the daily flow runs, as a cron line in flow_timezone. Devices sync at 04:00."
+  type        = string
+  default     = "0 5 * * *"
+}
+
+variable "flow_timezone" {
+  description = "Time zone of flow_cron. Keep it equal to the host's time zone (timedatectl)."
+  type        = string
+  default     = "America/Chicago"
+}
+
+variable "prefect_host_port" {
+  description = "Port on the host's loopback where the Prefect UI and API listen."
+  type        = number
+  default     = 4200
 }
