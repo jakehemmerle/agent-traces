@@ -144,12 +144,11 @@ def test_round_trip_fails_when_the_reader_does_not_see_the_object() -> None:
     assert result.detail.startswith("FileNotFoundError")
 
 
-def test_write_refused_fails_and_cleans_up_when_the_write_succeeds() -> None:
+def test_write_refused_fails_when_the_write_succeeds() -> None:
     store = MemoryStore()
     result = smoke.check_write_refused(store, store, "smoke/b")
     assert not result.ok
     assert result.detail == "the write succeeded"
-    assert smoke._absent(store, "smoke/b")
 
 
 # What S3 answers, and what an Incus bucket answers to a read-only key.
@@ -206,8 +205,54 @@ def test_check_bucket_leaves_nothing_behind() -> None:
     store = MemoryStore()
     results = smoke.check_bucket(store, store)
     # One store plays both keys, so the etl write is not refused.
-    assert [r.ok for r in results] == [True, False, True]
+    assert [r.ok for r in results] == [True, False, True, True]
     assert obstore.list(store).collect() == []
+
+
+def test_cleanup_fails_when_a_delete_fails() -> None:
+    store = MemoryStore()
+    obstore.put(store, "smoke/d", b"x")
+
+    def refuse(path: str) -> None:
+        raise GenericError("status code: 400 Bad Request: Bucket lifecycle is managed")
+
+    result = smoke.check_cleanup(store, ["smoke/d"], refuse)
+    assert not result.ok
+    assert result.detail.startswith("GenericError")
+
+
+def test_cleanup_fails_when_an_object_remains() -> None:
+    store = MemoryStore()
+    obstore.put(store, "smoke/d", b"x")
+    result = smoke.check_cleanup(store, ["smoke/d"], lambda path: None)
+    assert result.detail == "1 objects remain under smoke/"
+
+
+def test_delete_object_signs_a_single_delete_for_s3(monkeypatch) -> None:
+    sent = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    def urlopen(request, context, timeout):
+        sent.append((request.get_method(), urlsplit(request.full_url).path))
+        return _Response()
+
+    monkeypatch.setattr(smoke.urllib.request, "urlopen", urlopen)
+    store = open_store(
+        "s3://raw",
+        root_certificate=CA,
+        endpoint="https://127.0.0.1:8555",
+        region="us-east-1",
+        access_key_id="a",
+        secret_access_key="b",
+    )
+    smoke.delete_object(store, "smoke/e", root_certificate=CA)
+    assert sent == [("DELETE", "/raw/smoke/e")]
 
 
 # Database checks

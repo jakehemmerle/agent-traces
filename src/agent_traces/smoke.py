@@ -16,8 +16,8 @@ checks that:
 
 It prints one JSON object with each check's result and exits with 1 if any
 check failed. Each detail names the error class and its first line, which
-hold no key and no password. The objects it writes live under ``smoke/`` and
-are deleted at the end.
+hold no key and no password. The objects it writes live under ``smoke/``. It
+deletes them at the end and reports that as a check too.
 
 ``--endpoint`` replaces ``object_store_endpoint``, for a client that reaches
 the bucket through a forward. ``--database-address HOST:PORT`` replaces the
@@ -28,18 +28,21 @@ import argparse
 import json
 import os
 import re
+import ssl
 import sys
+import urllib.request
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import obstore
 import psycopg
 from obstore.exceptions import AlreadyExistsError, GenericError, PermissionDeniedError
-from obstore.store import ObjectStore
+from obstore.store import ObjectStore, S3Store
 
 from agent_traces.run import open_store
 
@@ -194,7 +197,6 @@ def check_write_refused(store: ObjectStore, verifier: ObjectStore, path: str) ->
             if not _is_refusal(error):
                 raise
             return None if _absent(verifier, path) else "refused, yet the object exists"
-        obstore.delete(verifier, path)
         return "the write succeeded"
 
     return _check("write with etl key refused", body)
@@ -215,19 +217,53 @@ def check_create_only(store: ObjectStore, path: str, original: bytes) -> Result:
     return _check("create-only write to an existing key fails", body)
 
 
-def check_bucket(writer: ObjectStore, reader: ObjectStore) -> list[Result]:
+def delete_object(store: ObjectStore, path: str, *, root_certificate: str | None = None) -> None:
+    """Delete one object.
+
+    For S3, obstore deletes through the bulk DeleteObjects call, ``POST
+    ?delete``. An Incus bucket refuses that call with 400 ("Bucket lifecycle
+    is managed by the Incus API"), so an S3 store sends a presigned ``DELETE``
+    of the single object instead. The presigned URL carries a signature, so
+    nothing here prints it.
+    """
+    if not isinstance(store, S3Store):
+        obstore.delete(store, path)
+        return
+    url = obstore.sign(store, "DELETE", path, timedelta(minutes=1))
+    context = ssl.create_default_context(cadata=root_certificate or None)
+    request = urllib.request.Request(url, method="DELETE")
+    with urllib.request.urlopen(request, context=context, timeout=60):
+        pass
+
+
+def check_cleanup(store: ObjectStore, paths: list[str], delete: Callable[[str], None]) -> Result:
+    def body() -> str | None:
+        for path in paths:
+            delete(path)
+        left = [path for path in paths if not _absent(store, path)]
+        return f"{len(left)} objects remain under {PREFIX}/" if left else None
+
+    return _check(f"objects under {PREFIX}/ deleted", body)
+
+
+def check_bucket(
+    writer: ObjectStore,
+    reader: ObjectStore,
+    delete: Callable[[str], None] | None = None,
+) -> list[Result]:
+    """Run the bucket checks, then delete their objects with ``delete``, by default obstore's."""
     path = f"{PREFIX}/{uuid.uuid4().hex}"
     refused = f"{path}-etl"
     data = os.urandom(4096)
-    try:
-        results = [check_round_trip(writer, reader, path, data)]
-        results.append(check_write_refused(reader, writer, refused))
-        results.append(check_create_only(writer, path, data))
-        return results
-    finally:
-        for leftover in (path, refused):
-            with suppress(Exception):
-                obstore.delete(writer, leftover)
+    results = [
+        check_round_trip(writer, reader, path, data),
+        check_write_refused(reader, writer, refused),
+        check_create_only(writer, path, data),
+    ]
+    results.append(
+        check_cleanup(writer, [path, refused], delete or (lambda p: obstore.delete(writer, p)))
+    )
+    return results
 
 
 @contextmanager
@@ -276,7 +312,11 @@ def check_databases(urls: Mapping[str, str]) -> list[Result]:
 def smoke(contract: Contract) -> list[Result]:
     writer = open_bucket(contract, contract.mirror_key)
     reader = open_bucket(contract, contract.etl_key)
-    return check_bucket(writer, reader) + check_databases(contract.database_urls)
+
+    def delete(path: str) -> None:
+        delete_object(writer, path, root_certificate=contract.object_store_ca)
+
+    return check_bucket(writer, reader, delete) + check_databases(contract.database_urls)
 
 
 def main(argv: list[str] | None = None) -> int:
