@@ -9,6 +9,7 @@ dependencies = [
     "obstore>=0.12.1",
     "psycopg[binary]>=3.3.9",
     "sqlalchemy>=2.1.9",
+    "zstandard>=0.25.0",
 ]
 
 [dependency-groups]
