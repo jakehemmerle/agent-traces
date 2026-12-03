@@ -46,7 +46,8 @@ The bucket is the job's only state.
 - A crash at any point loses no capture. The next run finds the unlisted capture, finds its objects in the bucket, verifies them, and lists it.
 - Overlapping runs are safe without a lock. The first create-only write of each key wins, and the second run finds the first run's inventory and writes only what it lacks.
 - Peak memory is about the larger of the budget and the largest payload. A 1 GiB payload needs about 1 GiB. When the crate supports conditional multipart completion, and the Incus bucket honours it, large payloads should switch to that.
-- A daily run reads every inventory and lists every `versions` directory. Both grow with the archive. A run with nothing new reads no manifest and no payload.
+- A daily run reads every inventory and lists the `versions` directory of every source that the filter does not leave out. Both grow with the archive. A run with nothing new reads no manifest and no payload.
+- Every capture of a source has the source's harness, so the walk skips a source whose harness the skipped series names and the filter leaves out. On 2026-12-03, with a host load near 40, a quiet run read its state in 4.4 s, listed the 185,676 source directories in 12.2 s, and listed the `versions` directories of the 63,180 wanted sources in 389 s and of the 122,496 left-out sources in 1,090 s. The skip removes the last part. The remaining walk is one directory read per wanted source, on hard disks; making it cheaper needs a record of what the walk saw, which this record rules out.
 - A capture whose payload does not match its manifest is never copied. Every run tries it again and reports it as a failure.
 - One single put carries the whole payload. The largest single put that the Incus bucket accepts is not measured.
 - The bucket holds a second object series that discovery ignores.
