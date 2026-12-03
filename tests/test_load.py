@@ -5,16 +5,17 @@ lines, never from the parser's output.
 """
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import psycopg
 import pytest
 
 from agent_traces.claude_code import PARSER_VERSION, parse
-from agent_traces.load import PARSE_STAGE, load_trace, needs_stage
+from agent_traces.load import PARSE_STAGE, SharedContent, load_trace, needs_stage
 from agent_traces.scrub import SCRUB_STAGE
 from agent_traces.trace import SourceFile
-from support import FIXTURE_NAMES, profile, read_fixture, record_files, scrub_fixture
+from support import FIXTURE_NAMES, profile, read_fixture, record_files, scrub_fixture, sha
 
 TABLES = (
     "raw_files",
@@ -303,3 +304,51 @@ def test_loader_refuses_files_that_discovery_did_not_record(db: psycopg.Connecti
     db.rollback()
 
     assert _snapshot(db) == {table: [] for table in TABLES}
+
+
+def _on_device(sources: list[SourceFile], device: str, changed: str | None) -> list[SourceFile]:
+    """Return the files as another device holds them, with the bytes of ``changed`` different."""
+    out = []
+    for f in sources:
+        f = replace(f, device_id=device)
+        if changed is not None and changed in f.path:
+            other = sha(f.sha256 + device)
+            f = replace(f, sha256=other, capture_id=sha(f.source_id + other))
+        out.append(f)
+    return out
+
+
+def test_a_session_whose_bytes_another_trace_holds_is_left_out(db: psycopg.Connection) -> None:
+    sources = _load(db, "subagent")
+    other = _on_device(sources, "other-device", changed=".jsonl")
+    # Only the main file differs; the subagent file is a copy.
+    other = [
+        o if "subagents" not in o.path else replace(o, sha256=s.sha256, capture_id=s.capture_id)
+        for o, s in zip(other, sources, strict=True)
+    ]
+    record_files(db, other)
+
+    assert load_trace(db, parse(other)) is True
+    db.commit()
+
+    assert _one(db, "SELECT count(*) FROM traces") == 2
+    assert _one(db, "SELECT session_count FROM traces WHERE trace_id ~ '^other-device/'") == 1
+    (subagent,) = [o for o in other if "subagents" in o.path]
+    held = "SELECT session_id FROM capture_sessions WHERE (device_id, capture_id) = (%s, %s)"
+    assert _one(db, held, [subagent.device_id, subagent.capture_id]).startswith("test-device/")
+    copy = "SELECT stage FROM ledger WHERE (device_id, capture_id) = (%s, %s)"
+    assert _one(db, copy, [subagent.device_id, subagent.capture_id]) == "copy"
+
+
+def test_a_trace_that_needs_another_traces_session_fails(db: psycopg.Connection) -> None:
+    sources = _load(db, "subagent")
+    other = _on_device(sources, "other-device", changed="subagents")
+    record_files(db, other)
+    db.commit()
+    before = _snapshot(db)
+
+    with pytest.raises(SharedContent):
+        load_trace(db, parse(other))
+    db.rollback()
+
+    assert _snapshot(db) == before
