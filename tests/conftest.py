@@ -104,12 +104,22 @@ def migrated_template(postgres_url: str) -> str:
     return name
 
 
-@pytest.fixture
-def db(postgres_url: str, migrated_template: str) -> Iterator[psycopg.Connection]:
-    """Yield a connection to a new database copied from the migrated template."""
+def _migrated_database(postgres_url: str, migrated_template: str) -> Iterator[psycopg.Connection]:
     name = _create_database(postgres_url, template=migrated_template)
     try:
         with psycopg.connect(database_url(postgres_url, name)) as conn:
             yield conn
     finally:
         _drop_database(postgres_url, name)
+
+
+@pytest.fixture
+def db(postgres_url: str, migrated_template: str) -> Iterator[psycopg.Connection]:
+    """Yield a connection to a new database copied from the migrated template."""
+    yield from _migrated_database(postgres_url, migrated_template)
+
+
+@pytest.fixture
+def other_db(postgres_url: str, migrated_template: str) -> Iterator[psycopg.Connection]:
+    """Yield a connection to a second new database, for tests that compare two runs."""
+    yield from _migrated_database(postgres_url, migrated_template)

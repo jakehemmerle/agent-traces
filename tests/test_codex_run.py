@@ -85,6 +85,10 @@ def test_a_second_run_reads_nothing(db: psycopg.Connection, archive: Archive) ->
         traces_processed=0,
         traces_skipped=len(CODEX_FIXTURE_NAMES) + 1,
         failures={},
+        harnesses={
+            "claude-code": {"processed": 0, "skipped": 1, "failed": 0},
+            "codex": {"processed": 0, "skipped": len(CODEX_FIXTURE_NAMES), "failed": 0},
+        },
     )
 
 

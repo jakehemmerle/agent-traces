@@ -11,6 +11,8 @@ import random
 import string
 import subprocess
 import sys
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,8 @@ from typing import Any
 import psycopg
 import pytest
 
-from agent_traces.run import Summary, run
+from agent_traces import claude_code
+from agent_traces.run import MEMORY_FACTOR, Prepared, Summary, _result, _version_of, run
 from support import FIXTURE_NAMES, Archive, fixture_captures, jsonl, profile
 
 DEVICES = {name: f"device-{name}" for name in FIXTURE_NAMES}
@@ -50,11 +53,20 @@ def _tables(db: psycopg.Connection) -> list[str]:
     ]
 
 
-def _snapshot(db: psycopg.Connection, where: str = "true") -> dict[str, list[str]]:
-    """Return every row of every table as text, optionally filtered by ``where``."""
+def _snapshot(
+    db: psycopg.Connection, where: str = "true", ignore: tuple[str, ...] = ()
+) -> dict[str, list[str]]:
+    """Return every row of every table as text, optionally filtered by ``where``.
+
+    ``ignore`` names columns to leave out of every row.
+    """
+    drop = "".join(f" - '{column}'" for column in ignore)
     return {
         table: sorted(
-            t for (t,) in _all(db, f"SELECT to_jsonb(t)::text FROM {table} AS t WHERE {where}")
+            t
+            for (t,) in _all(
+                db, f"SELECT (to_jsonb(t){drop})::text FROM {table} AS t WHERE {where}"
+            )
         )
         for table in _tables(db)
     }
@@ -88,6 +100,10 @@ def test_a_first_run_loads_every_fixture(db: psycopg.Connection, archive: Archiv
         traces_processed=3,
         traces_skipped=0,
         failures={},
+        harnesses={
+            "claude-code": {"processed": 3, "skipped": 0, "failed": 0},
+            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+        },
     )
     files_by_device = {DEVICES[n]: len(profile(n)["files"]) for n in FIXTURE_NAMES}
     sessions = "SELECT split_part(session_id, '/', 1), count(*) FROM sessions GROUP BY 1"
@@ -117,6 +133,10 @@ def test_a_second_run_reads_nothing_and_changes_no_table(
         traces_processed=0,
         traces_skipped=3,
         failures={},
+        harnesses={
+            "claude-code": {"processed": 0, "skipped": 3, "failed": 0},
+            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+        },
     )
     assert _snapshot(db) == before
 
@@ -167,6 +187,10 @@ def test_a_newer_capture_of_a_subagent_file_reruns_only_its_trace(
         traces_processed=1,
         traces_skipped=2,
         failures={},
+        harnesses={
+            "claude-code": {"processed": 1, "skipped": 2, "failed": 0},
+            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+        },
     )
     # Every member of the trace is loaded from its newest capture.
     newest = _all(
@@ -400,6 +424,11 @@ def test_the_command_exits_nonzero_only_when_a_trace_fails(
         "traces_processed": 3,
         "traces_skipped": 0,
         "failures": {},
+        "harnesses": {
+            "claude-code": {"processed": 3, "skipped": 0, "failed": 0},
+            "codex": {"processed": 0, "skipped": 0, "failed": 0},
+        },
+        "format_errors": {},
     }
 
     _add_broken_trace(archive)
@@ -408,3 +437,101 @@ def test_the_command_exits_nonzero_only_when_a_trace_fails(
 
     assert failed.returncode == 1
     assert json.loads(failed.stdout)["failures"] == {"UnknownLineType": 1}
+
+
+def test_results_do_not_depend_on_the_number_of_workers(
+    db: psycopg.Connection, other_db: psycopg.Connection, archive: Archive
+) -> None:
+    _add_broken_trace(archive)
+    archive.publish()
+
+    inline = run(archive.store, db, workers=0)
+    pooled = run(archive.store, other_db, workers=3)
+
+    assert inline == pooled
+    assert inline.failures == {"UnknownLineType": 1}
+    assert inline.harnesses["claude-code"] == {"processed": 3, "skipped": 0, "failed": 1}
+    # Only the times at which each database wrote its rows may differ.
+    written = ("created_at", "completed_at", "read_at")
+    assert _snapshot(db, ignore=written) == _snapshot(other_db, ignore=written)
+
+
+def test_a_trace_above_the_memory_budget_fails_before_it_is_fetched(
+    db: psycopg.Connection, archive: Archive, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    summary = run(archive.store, db, memory_budget=1)
+
+    assert summary.failures == {"TraceTooLarge": 3}
+    assert summary.harnesses["claude-code"] == {"processed": 0, "skipped": 0, "failed": 3}
+    assert summary.format_errors == {}
+    assert _one(db, "SELECT count(*) FROM ledger") == 0
+    assert _one(db, "SELECT count(*) FROM traces") == 0
+
+
+def test_traces_that_fit_the_budget_only_one_at_a_time_all_load(
+    db: psycopg.Connection, archive: Archive
+) -> None:
+    largest = max(sum(len(c.data) for c in fixture_captures(name)) for name in FIXTURE_NAMES)
+
+    summary = run(archive.store, db, workers=3, memory_budget=MEMORY_FACTOR * largest)
+
+    assert (summary.traces_processed, summary.failures) == (3, {})
+
+
+def test_a_format_error_is_counted_with_its_harness_version(
+    db: psycopg.Connection, archive: Archive
+) -> None:
+    _add_broken_trace(archive)
+    archive.publish()
+    (main,) = fixture_captures("fork")
+    version = next(line["version"] for line in _lines(main.data) if "version" in line)
+
+    summary = run(archive.store, db)
+
+    assert summary.format_errors == {f"claude-code UnknownLineType {version}": 1}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2.1.37", "2.1.37"),
+        ("0.171.0-alpha.2", "0.171.0-alpha.2"),
+        (None, "none"),
+        (2.1, "unrecognized"),
+        ("not a version", "unrecognized"),
+        ("2.1.37 " + "x" * 100, "unrecognized"),
+    ],
+)
+def test_only_a_version_shaped_value_reaches_the_summary(value: object, expected: str) -> None:
+    error = claude_code.UnsupportedHarnessVersion("path", 1, "user", value)
+
+    assert _version_of(error) == expected
+    assert _version_of(ValueError("no version")) is None
+
+
+class _DyingPool:
+    """A pool whose calls end with the given outcomes, in turn."""
+
+    def __init__(self, *outcomes: object) -> None:
+        self.outcomes = list(outcomes)
+
+    def submit(self, *args: object) -> Future:
+        future: Future = Future()
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            future.set_exception(outcome)
+        else:
+            future.set_result(outcome)
+        return future
+
+
+def test_a_trace_whose_worker_died_is_tried_once_more_on_its_own() -> None:
+    done = Prepared(error="UnknownLineType")
+    pool = _DyingPool(BrokenProcessPool(), done)
+
+    assert _result(pool, pool.submit(), ("claude-code", "1", None)) is done  # type: ignore[arg-type]
+
+    pool = _DyingPool(BrokenProcessPool(), BrokenProcessPool())
+    again = _result(pool, pool.submit(), ("claude-code", "1", None))  # type: ignore[arg-type]
+    assert again == Prepared(error="BrokenProcessPool")
