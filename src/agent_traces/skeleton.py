@@ -22,8 +22,9 @@ Every JSON value goes through one walk that follows the rules in ``LINE``:
 - Every other non-empty string becomes ``str-NNNNN``.
 - An ``OPAQUE`` value keeps its key and its shape, and nothing else.
 
-The tool compares a structural profile of its input and its output, and
-refuses to write anything if they differ.
+The tool compares a structural profile of its input and its output, and the
+rows that the parser makes of each, and refuses to write anything if either
+differs.
 """
 
 import argparse
@@ -34,6 +35,9 @@ from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from agent_traces import claude_code
+from agent_traces.trace import SourceFile
 
 ID = "id"
 TIMESTAMP = "timestamp"
@@ -121,6 +125,7 @@ BLOCK: dict[str, Rule] = {
             "tool_addition",
             "server_tool_use",
             "web_search_tool_result",
+            "fallback",
         }
     ),
     "id": ID,
@@ -129,6 +134,9 @@ BLOCK: dict[str, Rule] = {
     "tool_name": TOOL_NAMES,
     "is_error": BOOLEAN,
     "caller": {"type": frozenset({"direct"})},
+    # A fallback block names the models that a response switched between.
+    "from": MODEL,
+    "to": MODEL,
     "text": OPAQUE,
     "thinking": OPAQUE,
     "signature": OPAQUE,
@@ -196,6 +204,14 @@ LINE_TYPES = frozenset(
         "mode",
         "tools-used",
         "cost-state",
+        "ai-title",
+        "permission-mode",
+        "pr-link",
+        "bridge-session",
+        "file-history-delta",
+        "frame-link",
+        "artifact-comment-monitor",
+        "artifact-autoreact-ledger",
     }
 )
 
@@ -203,28 +219,86 @@ ATTACHMENT_TYPES = frozenset(
     {
         "agent_listing_delta",
         "auto_mode",
+        "auto_mode_exit",
+        "bash_output_audience_note",
+        "batching_reminder_sent",
         "command_permissions",
+        "compact_file_reference",
+        "companion_intro",
+        "credential_org",
         "date",
+        "date_change",
         "deferred_tools_delta",
         "deferred_tools_record",
+        "diagnostics",
+        "directory",
+        "dynamic_skill",
         "edited_text_file",
         "environment",
         "file",
+        "goal_status",
+        "hook_additional_context",
+        "hook_blocking_error",
+        "hook_cancelled",
+        "hook_non_blocking_error",
+        "hook_success",
         "instructions",
+        "invoked_skills",
+        "mcp_instructions_delta",
         "model",
+        "nested_memory",
+        "plan_file_reference",
+        "plan_mode",
+        "plan_mode_exit",
+        "plan_mode_reentry",
         "prompt_snapshot",
         "queued_command",
+        "read_truncation_notice",
         "remote_session_change",
         "session_context",
         "silent_turn_reminder",
         "skill_listing",
+        "task_reminder",
+        "task_status",
+        "thinking_drop",
+        "todo_reminder",
+        "total_tokens_reminder",
+        "ultra_effort_enter",
+        "ultra_effort_exit",
+        "ultrathink_effort",
+        "workflow_keyword_request",
+    }
+)
+
+PROGRESS_TYPES = frozenset(
+    {
+        "agent_progress",
+        "bash_progress",
+        "hook_progress",
+        "mcp_progress",
+        "query_update",
+        "search_results_received",
+        "waiting_for_task",
     }
 )
 
 LINE: dict[str, Rule] = {
     "type": LINE_TYPES,
     "subtype": frozenset(
-        {"compact_boundary", "stop_hook_summary", "api_error", "local_command", "informational"}
+        {
+            "agents_killed",
+            "api_error",
+            "away_summary",
+            "bridge_status",
+            "compact_boundary",
+            "informational",
+            "local_command",
+            "microcompact_boundary",
+            "model_refusal_fallback",
+            "scheduled_task_fire",
+            "stop_hook_summary",
+            "turn_duration",
+        }
     ),
     # Ids that link lines within a file and across the files of one session.
     "uuid": ID,
@@ -242,6 +316,12 @@ LINE: dict[str, Rule] = {
     "sourceToolAssistantUUID": ID,
     "sourceToolUseID": ID,
     "toolUseID": ID,
+    "parentToolUseID": ID,
+    "snapshotMessageId": ID,
+    "interruptedMessageId": ID,
+    "refusedUserMessageUuid": ID,
+    "retractedMessageUuids": ID,
+    "supersedesUuids": ID,
     "commandUuid": ID,
     "deliveryId": ID,
     "mergedSendUuids": ID,
@@ -263,7 +343,7 @@ LINE: dict[str, Rule] = {
     "attributionAgent": frozenset(
         {"general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide"}
     ),
-    "level": frozenset({"info", "suggestion", "warning", "error"}),
+    "level": frozenset({"info", "notice", "suggestion", "warning", "error"}),
     "renderedRole": frozenset({"system", "user"}),
     "operation": frozenset({"enqueue", "dequeue", "remove", "popAll"}),
     "reason": frozenset({"absorbed_mid_turn"}),
@@ -320,6 +400,8 @@ LINE: dict[str, Rule] = {
     },
     "turnPosition": {"promptIndex": NUMBER, "turnIndex": NUMBER},
     "attachment": {"type": ATTACHMENT_TYPES},
+    # A progress line's payload. Only its type survives.
+    "data": {"type": PROGRESS_TYPES},
     # Keys that survive with an opaque value: text, paths, names, tool results,
     # request bodies, and epoch times.
     "agentName": OPAQUE,
@@ -620,32 +702,131 @@ def _differences(a: Any, b: Any, path: str = "") -> list[str]:
     return [] if a == b else [path or "/"]
 
 
-def build(session: Path) -> tuple[dict[str, str], dict[str, Any], _Skeleton]:
-    """Return the fixture files as {relative path: text}, the profile, and the report."""
-    subagent_dir = session.parent / session.stem / "subagents"
-    subagents = sorted(subagent_dir.glob("*.jsonl"))
-    sources = {path: _read(path) for path in [session, *subagents]}
+def _parsed_shape(files: list[tuple[str, list[dict[str, Any]]]]) -> Any:
+    """Return what the parser makes of the files, without content, ids, hashes, or names.
 
+    A file is named by its position in ``files``. A parse that fails gives the
+    error's class name, so the output must fail the same way.
+    """
+    sources = [
+        SourceFile(
+            device_id="skeleton",
+            capture_id="0" * 64,
+            source_id=f"{i:064x}",
+            harness=claude_code.HARNESS,
+            relative_path=name.encode(),
+            sha256=f"{i:064x}",
+            byte_length=0,
+            lines=tuple(lines),
+            scrub_version=None,
+        )
+        for i, (name, lines) in enumerate(files)
+    ]
+    try:
+        parsed = claude_code.parse(sources)
+    except claude_code.FormatError as error:
+        return type(error).__name__
+    index = {s.sha256: i for i, s in enumerate(sources)}
+    by_session = {s.session_id: index[s.source_sha256] for s in parsed.sessions}
+    keep = (
+        "ordinal",
+        "role",
+        "kind",
+        "is_copied_context",
+        "line_no",
+        "block_index",
+        "parent_line_no",
+        "parent_block_index",
+    )
+    return {
+        "messages": [
+            [index[m.source_sha256], *(getattr(m, k) for k in keep), m.content is None]
+            for m in parsed.messages
+        ],
+        "tool_calls": [
+            [index[c.source_sha256], c.line_no, c.block_index, c.is_error, c.result_text is None]
+            for c in parsed.tool_calls
+        ],
+        "usage": [
+            [index[u.source_sha256], u.line_no, u.input_tokens, u.output_tokens]
+            for u in parsed.usage
+        ],
+        "compactions": [
+            [index[c.source_sha256], c.line_no, c.trigger, c.summary_line_no]
+            for c in parsed.compactions
+        ],
+        "sessions": [
+            [
+                index[s.source_sha256],
+                s.harness_version,
+                by_session.get(s.parent_session_id),
+                s.parent_tool_call_id is None,
+            ]
+            for s in parsed.sessions
+        ],
+    }
+
+
+def build_lines(
+    session_id: str, sources: list[tuple[str, list[dict[str, Any]]]]
+) -> tuple[dict[str, str], dict[str, Any], _Skeleton]:
+    """Return the fixture files as {relative path: text}, the profile, and the report.
+
+    ``sources`` holds (file stem, lines) for the session's top-level file, whose
+    stem is ``session_id``, and then for each subagent file, such as
+    ``agent-a1b2``. The lines never touch a disk, so this also runs where the
+    real files are only in memory.
+    """
     skeleton = _Skeleton()
-    root = f"projects/project-1/{skeleton.fake_id(session.stem)}"
-    names = {session: f"{root}.jsonl"}
-    for i, path in enumerate(subagents, 1):
-        stem = path.stem.removeprefix("agent-")
-        fake = skeleton.fake_id(stem) if stem != path.stem else f"{i:04d}"
-        names[path] = f"{root}/subagents/agent-{fake}.jsonl"
-    for lines in sources.values():
+    root = f"projects/project-1/{skeleton.fake_id(session_id)}"
+    names = [f"{root}.jsonl"]
+    for i, (stem, _) in enumerate(sources[1:], 1):
+        agent = stem.removeprefix("agent-")
+        fake = skeleton.fake_id(agent) if agent != stem else f"{i:04d}"
+        names.append(f"{root}/subagents/agent-{fake}.jsonl")
+    for _, lines in sources:
         for line in lines:
             skeleton.collect(line, LINE)
 
-    texts = {names[p]: _dump([skeleton.convert(x, LINE) for x in xs]) for p, xs in sources.items()}
-    before = profile({names[path]: lines for path, lines in sources.items()})
-    after = profile({name: [json.loads(x) for x in _split(text)] for name, text in texts.items()})
-    if before != after:
-        raise SystemExit(
-            "refusing to write: the output's structure differs from the input's at "
-            + ", ".join(_differences(before, after))
-        )
-    return texts, after, skeleton
+    texts = {
+        name: _dump([skeleton.convert(x, LINE) for x in lines])
+        for name, (_, lines) in zip(names, sources, strict=True)
+    }
+    after_lines = {name: [json.loads(x) for x in _split(text)] for name, text in texts.items()}
+    checks = {
+        "structure": (
+            profile({name: lines for name, (_, lines) in zip(names, sources, strict=True)}),
+            profile(after_lines),
+        ),
+        "parsed rows": (
+            _parsed_shape([(f"{stem}.jsonl", lines) for stem, lines in sources]),
+            _parsed_shape(list(after_lines.items())),
+        ),
+    }
+    for what, (before, after) in checks.items():
+        if before != after:
+            raise SystemExit(
+                f"refusing to write: the output's {what} differs from the input's at "
+                + ", ".join(_differences(before, after)[:20])
+            )
+    return texts, checks["structure"][1], skeleton
+
+
+def build(session: Path) -> tuple[dict[str, str], dict[str, Any], _Skeleton]:
+    """Read a session's top-level file and its subagent files, and build their fixture."""
+    subagent_dir = session.parent / session.stem / "subagents"
+    paths = [session, *sorted(subagent_dir.glob("*.jsonl"))]
+    return build_lines(session.stem, [(path.stem, _read(path)) for path in paths])
+
+
+def write(out: Path, texts: dict[str, str], result: dict[str, Any]) -> None:
+    """Write a fixture's files and its profile.json under ``out``."""
+    for name, text in texts.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    profile_text = json.dumps(result, indent=2, sort_keys=True) + "\n"
+    (out / "profile.json").write_text(profile_text, encoding="utf-8")
 
 
 def _report(session: Path, skeleton: _Skeleton) -> None:
@@ -680,12 +861,7 @@ def main(argv: list[str] | None = None) -> int:
 
     texts, result, skeleton = build(args.session)
     _report(args.session, skeleton)
-    for name, text in texts.items():
-        path = args.out / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    profile_text = json.dumps(result, indent=2, sort_keys=True) + "\n"
-    (args.out / "profile.json").write_text(profile_text, encoding="utf-8")
+    write(args.out, texts, result)
     return 0
 
 
