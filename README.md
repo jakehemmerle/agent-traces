@@ -51,6 +51,30 @@ nix develop -c uv run python -m agent_traces.run
 
 The command prints a JSON summary: inventories read, captures discovered, traces processed, traces skipped, and failures by error class. It exits with 1 if any trace failed. A failed trace gets no ledger row, so the next run tries it again.
 
+## Configure the object store
+
+`OBJECT_STORE_URL` alone opens a local directory. An S3 bucket needs five more values, which `obstore` reads from the environment. On `gpu`, the Incus root's outputs supply them ([its README](infra/targets/incus/README.md)):
+
+```sh
+export OBJECT_STORE_URL='s3://raw'
+export AWS_ENDPOINT='https://127.0.0.1:8555'           # a forward to the bucket server
+export AWS_REGION='us-east-1'
+export AWS_ACCESS_KEY_ID='...'                         # the etl key; the mirror stage uses the mirror key
+export AWS_SECRET_ACCESS_KEY='...'
+export OBJECT_STORE_CA_FILE=/path/to/incus-server.pem  # object_store_ca, a PEM file
+```
+
+- **Path style.** `obstore` addresses the bucket as `ENDPOINT/BUCKET/KEY` unless `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` is true. Incus needs path style, so leave it unset.
+- **Signing.** `obstore` signs with SigV4 for the region. Incus accepts any region.
+- **Create-only writes.** `obstore` sends `If-None-Match: *`, and Incus answers `412` for an existing key.
+- **CA.** `open_store` adds the certificate in `OBJECT_STORE_CA_FILE` to the system roots. The Incus server certificate names `127.0.0.1` but not the bridge address `10.77.0.1`, so a client must reach the endpoint through a forward on `127.0.0.1` for TLS to verify ([ADR 0008](docs/adr/0008-object-store-tls.md)). A store with a public certificate needs no CA.
+
+The keys are secrets. Keep them out of the Incus `environment.*` config, which `incus config show` prints. Give them to the container as files, and export them only in the process that needs them ([ADR 0004](docs/adr/0004-orchestration-and-environments.md)).
+
+## Check a deployment
+
+The command `agent_traces.smoke` checks a deployed target against the application contract. It reads the target root's outputs from `tofu output -json` on stdin, so no secret appears in an argument or in its output. It checks an object round trip from the `mirror` key to the `etl` key, that the `etl` key cannot write, that a create-only write to an existing key fails, that each database role connects, and that the dev role cannot connect to the prod database. The [Incus README](infra/targets/incus/README.md#check-the-deployment) shows how to run it.
+
 ## Make a Claude Code fixture
 
 The directories under `tests/fixtures/claude-code/` hold content-free copies of real Claude Code sessions. The module `agent_traces.skeleton` makes them. It keeps the line types, the content block types, the links between lines and files, the token counts, and the time between lines. It replaces text, paths, names, and tool inputs with placeholders such as `str-00042`, and it replaces each id with a fake id of the same shape.
