@@ -221,3 +221,14 @@ def test_the_stages_mirror_then_load_an_archive_into_a_migrated_database(
     with psycopg.connect(empty_database_url) as conn:
         row = conn.execute("SELECT count(*) FROM raw_files").fetchone()
     assert row == (files,)
+
+
+def test_each_stage_logs_its_summary_as_json(caplog: pytest.LogCaptureFixture) -> None:
+    stages = Stages([_mirror_summary(manifests_read=1, payloads_copied=1, inventory=1)])
+
+    with caplog.at_level("INFO", logger="agent_traces"):
+        pipeline(stages.mirror, stages.process)
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "agent_traces.flow"]
+    assert json.loads(lines[0].split(": ", 1)[1])["inventory"] == 1
+    assert json.loads(lines[1].split(": ", 1)[1])["traces_processed"] == 0

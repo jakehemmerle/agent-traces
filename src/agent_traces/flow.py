@@ -160,6 +160,9 @@ def process_task() -> Summary:
 @flow(name="agent-traces", persist_result=False, log_prints=False)
 def daily() -> dict[str, Any]:
     """Mirror new captures into the bucket, then discover, scrub, parse and load them."""
+    # Prefect sends the agent_traces loggers to its API (PREFECT_LOGGING_EXTRA_LOGGERS)
+    # but leaves their level at the root's WARNING, which would drop the summaries.
+    logging.getLogger("agent_traces").setLevel(logging.INFO)
     summary = pipeline(mirror_task, process_task)
     if not summary.ok:
         raise FlowFailed(
