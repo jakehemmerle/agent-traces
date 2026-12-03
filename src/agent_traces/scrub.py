@@ -5,7 +5,8 @@ secrets, and this module replaces them. ``scrub`` takes the captured bytes of
 every file of one trace and returns the ``SourceFile`` values that
 a harness parser such as ``claude_code.parse`` reads:
 
-1. Decode each line as a JSON object, and remove every NUL character from its
+1. Decompress a Zstandard payload (``agent_traces.payload``). Decode each
+   line as a JSON object, and remove every NUL character from its
    strings and keys. Postgres JSONB rejects ``\\u0000`` in a string.
 2. Write each distinct string and key of the trace to its own file in a private
    temporary directory, and scan that directory with one gitleaks run. gitleaks
@@ -17,8 +18,9 @@ a harness parser such as ``claude_code.parse`` reads:
    other lines.
 
 Every line keeps its position, its keys, and the types of its values. Only a key
-that held a secret changes. ``SourceFile.sha256`` stays the hash of the captured
-bytes, because it is the event key.
+that held a secret changes. ``SourceFile.sha256`` and ``byte_length`` stay the
+hash and length of the captured bytes, compressed or not, because the hash is
+the event key.
 
 The stage fails closed. If gitleaks is missing, exits with an error, or writes a
 report that this module cannot read, ``scrub`` raises ``ScrubError`` and returns
@@ -38,6 +40,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from agent_traces.payload import PayloadError, decode
 from agent_traces.trace import SourceFile
 
 SCRUB_STAGE = "scrub"
@@ -165,7 +168,11 @@ def _strings(value: Any) -> Iterator[str]:
 
 def _read_lines(capture: Capture) -> list[dict[str, Any]]:
     try:
-        text = capture.data.decode()
+        data = decode(capture.data)
+    except PayloadError as error:
+        raise ScrubError(f"{capture.path}: {error}") from None
+    try:
+        text = data.decode()
     except UnicodeDecodeError as error:
         raise ScrubError(f"{capture.path}: not UTF-8 at byte {error.start}") from None
     # Split at "\n" only. str.splitlines also splits at characters such as
