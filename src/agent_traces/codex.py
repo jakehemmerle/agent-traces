@@ -93,11 +93,16 @@ SESSION_PATHS: Mapping[str, str] = {
 }
 _NAME = re.compile(rf"(?:^|/){_FILE}$")
 
-# Codex versions whose format this parser knows, as an inclusive range of
+# The Codex versions that this parser reads: every 0.x release from 0.77 on, as
 # (major, minor). Every line type and item type below was measured on files
-# from 0.77 to 0.171. Codex rewrites old files into the current shape when it
-# compresses them, so the range shares one set of tables.
-SUPPORTED_VERSIONS = ((0, 77), (0, 171))
+# from 0.77 to 0.172, 63 versions that share one shape. Codex rewrites old files
+# into the current shape when it compresses them, and it ships a new minor
+# version every few days, so a later minor version is read with the same tables.
+# The tables are the guard: an unknown line, item, role, or block type still
+# fails the trace and names the version. A new major version fails until
+# someone measures it (ADR 0012).
+SUPPORTED_MAJOR = 0
+MINIMUM_VERSION = (0, 77)
 
 # Tools whose call starts a subagent thread.
 SPAWN_TOOLS = frozenset({"spawn_agent"})
@@ -193,10 +198,10 @@ class UnknownBlockType(FormatError):
 
 class UnsupportedHarnessVersion(FormatError):
     def __init__(self, path: str, harness_version: object):
-        low, high = SUPPORTED_VERSIONS
+        major, minor = MINIMUM_VERSION
         super().__init__(
-            f"{path}: Codex version {harness_version!r} is not between"
-            f" {low[0]}.{low[1]} and {high[0]}.{high[1]}"
+            f"{path}: Codex version {harness_version!r} is not a {SUPPORTED_MAJOR}.x version"
+            f" from {major}.{minor} on"
         )
         self.harness_version = harness_version
 
@@ -647,8 +652,7 @@ def _open(source: SourceFile, parser_version: str) -> _Segment:
         raise MalformedTrace(f"{source.path}:1: the thread id differs from the file name's")
     version = meta.get("cli_version")
     parsed = _version(version)
-    low, high = SUPPORTED_VERSIONS
-    if parsed is None or not low <= parsed <= high:
+    if parsed is None or parsed[0] != SUPPORTED_MAJOR or parsed < MINIMUM_VERSION:
         raise UnsupportedHarnessVersion(source.path, version)
     # A forked subagent's file holds its own session_meta line, then its
     # parent's, then the parent's history up to the start ordinal. A subagent

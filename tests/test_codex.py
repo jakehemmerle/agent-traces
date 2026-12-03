@@ -101,7 +101,7 @@ def test_unknown_content_block_type_raises() -> None:
         parse([_with_line(main, line_no, line)])
 
 
-@pytest.mark.parametrize("version", ["0.76.0", "0.172.0", "1.0.0", "garbage"])
+@pytest.mark.parametrize("version", ["0.76.0", "1.0.0", "garbage"])
 def test_unsupported_harness_version_names_the_version(version: str) -> None:
     (main,) = read_codex_fixture("tools")
     meta = dict(main.lines[0])
@@ -111,6 +111,17 @@ def test_unsupported_harness_version_names_the_version(version: str) -> None:
         parse([_with_line(main, 1, meta)])
 
     assert raised.value.harness_version == version
+
+
+@pytest.mark.parametrize("version", ["0.172.0", "0.200.1-alpha.3"])
+def test_a_later_minor_version_parses_with_the_same_tables(version: str) -> None:
+    (main,) = read_codex_fixture("tools")
+    meta = dict(main.lines[0])
+    meta["payload"] = {**meta["payload"], "cli_version": version}
+
+    parsed = parse([_with_line(main, 1, meta)])
+
+    assert [s.harness_version for s in parsed.sessions] == [version]
 
 
 def test_a_file_whose_thread_id_differs_from_its_name_raises() -> None:
