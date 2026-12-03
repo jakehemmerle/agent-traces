@@ -72,6 +72,8 @@ class Session(NormalizedRow):
     git_branch: str | None = None
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    # The harness's own id for the session, such as a Codex thread id.
+    harness_session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -88,6 +90,8 @@ class Message(NormalizedRow):
     model: str | None = None
     content: str | None = None
     occurred_at: datetime | None = None
+    # The turn that the message belongs to, for a harness that has turns.
+    turn_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
