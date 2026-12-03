@@ -190,10 +190,13 @@ Then open `http://127.0.0.1:4200`. Keep local port 4200: the UI calls the API at
 ### Start a run and read it
 
 ```sh
-p='incus exec agent-traces-app --user 989 --group 982 --cwd /tmp --env PREFECT_API_URL=http://127.0.0.1:4200/api --'
-$p prefect deployment run agent-traces/daily     # start a run now
-$p prefect flow-run ls --limit 5                 # recent and scheduled runs
-$p prefect flow-run logs <flow-run-id>           # one run's log
+prefect() {
+  incus exec agent-traces-app --user 989 --group 982 --cwd /tmp \
+    --env PREFECT_API_URL=http://127.0.0.1:4200/api -- prefect "$@"
+}
+prefect deployment run agent-traces/daily        # start a run now
+prefect flow-run ls --limit 5                    # recent and scheduled runs
+prefect flow-run logs <flow-run-id>              # one run's log
 incus console agent-traces-app --show-log        # the entrypoint's own output
 incus info agent-traces-app | grep -A3 Memory    # memory now and at peak
 ```
