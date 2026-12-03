@@ -6,7 +6,9 @@
    already loaded gets the new scrubbed text, so a re-scrub with new rules
    replaces what an older scrub loaded.
 2. The trace's sessions. It deletes every session of the trace, which cascades
-   to their rows, and inserts the parsed rows. The event keys come back the
+   to their rows, and inserts the parsed rows. A trace rooted at one of the
+   parsed sessions that is not the root is deleted too, because that session
+   now belongs to this trace. The event keys come back the
    same, so annotations and extracted labels still resolve.
 3. The ``traces`` row with its counts.
 4. Two ledger rows per file: the stage ``scrub`` at the version that scrubbed
@@ -32,8 +34,13 @@ from agent_traces.trace import ParsedTrace
 PARSE_STAGE = "parse"
 
 
-def _value(value: object) -> object:
-    return Jsonb(value) if isinstance(value, dict | list) else value
+# Columns of type jsonb. A value in one of them can also be a JSON string or
+# number, such as a Codex tool's raw text input.
+_JSON_COLUMNS = frozenset({"arguments"})
+
+
+def _value(column: str, value: object) -> object:
+    return Jsonb(value) if column in _JSON_COLUMNS or isinstance(value, dict | list) else value
 
 
 def _insert(conn: psycopg.Connection, rows: Sequence[NormalizedRow]) -> None:
@@ -47,7 +54,7 @@ def _insert(conn: psycopg.Connection, rows: Sequence[NormalizedRow]) -> None:
         sql.SQL(", ").join(sql.Placeholder() * len(columns)),
     )
     with conn.cursor() as cur:
-        cur.executemany(statement, ([_value(getattr(row, c)) for c in columns] for row in rows))
+        cur.executemany(statement, ([_value(c, getattr(row, c)) for c in columns] for row in rows))
 
 
 def load_trace(conn: psycopg.Connection, parsed: ParsedTrace) -> None:
@@ -66,6 +73,12 @@ def load_trace(conn: psycopg.Connection, parsed: ParsedTrace) -> None:
             [(f.sha256, n, Jsonb(line)) for f in parsed.files for n, line in enumerate(f.lines, 1)],
         )
         cur.execute("DELETE FROM sessions WHERE trace_id = %s", [trace.trace_id])
+        # A session that was the root of its own trace can join this one, as a
+        # Codex subagent does when its parent's file arrives after its own.
+        # Its old trace goes, with every session in it.
+        joined = [s.session_id for s in parsed.sessions if s.session_id != trace.trace_id]
+        cur.execute("DELETE FROM sessions WHERE trace_id = ANY(%s)", [joined])
+        cur.execute("DELETE FROM traces WHERE trace_id = ANY(%s)", [joined])
         rows: Iterable[Sequence[NormalizedRow]] = (
             parsed.sessions,
             parsed.messages,
