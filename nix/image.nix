@@ -1,4 +1,4 @@
-# The application image (ADR 0009): Python 3.13, this package and its locked
+# The application image (ADR 0010): Python 3.13, this package and its locked
 # dependencies, Prefect, and gitleaks, for linux/amd64.
 #
 # - `venv` is a virtual environment built from uv.lock by uv2nix. It holds the
@@ -20,13 +20,35 @@ let
   inherit (pkgs) lib;
   python = pkgs.python313;
 
-  workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ../.; };
+  # uv2nix reads the workspace from these two files at evaluation time.
+  workspaceRoot = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../pyproject.toml
+      ../uv.lock
+    ];
+  };
+  workspace = uv2nix.lib.workspace.loadWorkspace { inherit workspaceRoot; };
+
+  # The package builds from pyproject.toml and src/ only, with an empty
+  # README.md as its long description. A change to the docs or the
+  # infrastructure therefore leaves the image's bytes, and its name, unchanged.
+  packageSource = pkgs.runCommand "agent-traces-source" { } ''
+    mkdir -p $out
+    cp ${../pyproject.toml} $out/pyproject.toml
+    cp -r ${../src} $out/src
+    touch $out/README.md
+  '';
+
   pythonSet =
     (pkgs.callPackage pyproject-nix.build.packages { inherit python; }).overrideScope
       (
         lib.composeManyExtensions [
           pyproject-build-systems.overlays.wheel
           (workspace.mkPyprojectOverlay { sourcePreference = "wheel"; })
+          (_final: prev: {
+            agent-traces = prev.agent-traces.overrideAttrs { src = packageSource; };
+          })
         ]
       );
 
