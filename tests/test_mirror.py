@@ -181,9 +181,30 @@ def test_a_run_with_nothing_new_reads_no_manifest_and_writes_nothing(
 
     summary = _mirror(archive, store)
 
-    assert summary == _summary(inventories_read=1, captures_seen=7)
+    # The walk lists the captures of the four copied sources only.
+    assert summary == _summary(inventories_read=1, captures_seen=4)
     assert len(_inventory_keys(store)) == 1
     assert mirror._read_skipped(store, 2) is None
+
+
+def test_the_walk_does_not_list_the_captures_of_a_skipped_source(
+    archive: DiskArchive, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, other = _mixed(archive)
+    _mirror(archive, store)
+    listed: list[Path] = []
+    list_directory = mirror._list
+
+    def recording(path: Path) -> list[str]:
+        listed.append(path)
+        return list_directory(path)
+
+    monkeypatch.setattr(mirror, "_list", recording)
+    _mirror(archive, store)
+
+    skipped_sources = {e.source_id for e in other}
+    assert skipped_sources
+    assert not [p for p in listed if p.parent.name in skipped_sources]
 
 
 def test_a_new_capture_of_a_skipped_source_is_not_read(
@@ -198,7 +219,7 @@ def test_a_new_capture_of_a_skipped_source_is_not_read(
 
     assert summary == _summary(
         inventories_read=1,
-        captures_seen=9,
+        captures_seen=5,
         manifests_read=1,
         payloads_copied=1,
         bytes_copied=newer.length,

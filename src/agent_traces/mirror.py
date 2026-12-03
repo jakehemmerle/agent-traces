@@ -79,6 +79,8 @@ class StoredObjectMismatch(Exception):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MirrorSummary:
     inventories_read: int
+    # Captures that the walk listed. It lists none of a source that the filter
+    # leaves out.
     captures_seen: int
     manifests_read: int
     payloads_copied: int
@@ -182,18 +184,27 @@ def _batched_map[T, R](
             yield pending.pop(f), f
 
 
-def _walk(raw: Path, pool: ThreadPoolExecutor, width: int) -> Iterator[tuple[str, str, str]]:
+def _walk(
+    raw: Path,
+    pool: ThreadPoolExecutor,
+    width: int,
+    skip_source: Callable[[str], bool] = lambda _: False,
+) -> Iterator[tuple[str, str, str]]:
     """Yield ``(device, source, capture)`` for every committed capture under ``raw``.
 
     The receiver commits a capture by renaming a complete directory into
     ``versions/``, so a capture that the walk sees has both files. It creates
     the source and ``versions`` directories before that rename, so either may
-    be missing or empty. Names that the receiver would never write are ignored.
+    be missing or empty. Names that the receiver would never write are ignored,
+    and so is every source for which ``skip_source`` is true, without listing
+    its captures.
     """
     for device in sorted(_list(raw)):
         if not _DEVICE.fullmatch(device):
             continue
-        sources = sorted(s for s in _list(raw / device) if _HASH.fullmatch(s))
+        sources = sorted(
+            s for s in _list(raw / device) if _HASH.fullmatch(s) and not skip_source(s)
+        )
         listings = _batched_map(
             pool, lambda s, d=device: _list(raw / d / s / "versions"), sources, width
         )
@@ -372,16 +383,19 @@ def mirror(
     entries: list[inventory.Entry] = []
     skipped: dict[str, str] = {}
 
+    def left_out(source: str) -> bool:
+        harness = state.harness.get(source)
+        return harness is not None and not wanted(harness)
+
     def new_captures(pool: ThreadPoolExecutor) -> Iterator[tuple[str, str, str]]:
         nonlocal seen, complete
         found = 0
-        for capture in _walk(raw, pool, 4 * workers):
-            device, source, capture_id = capture
+        # Every capture of a source has the source's harness, so the walk does
+        # not list the captures of a source that the filter leaves out.
+        for capture in _walk(raw, pool, 4 * workers, left_out):
+            device, _, capture_id = capture
             seen += 1
             if bytes.fromhex(capture_id) in state.copied.get(device, ()):
-                continue
-            harness = state.harness.get(source)
-            if harness is not None and not wanted(harness):
                 continue
             if max_captures is not None and found >= max_captures:
                 complete = False
