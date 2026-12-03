@@ -1,0 +1,108 @@
+{
+  "files": {
+    "archived_sessions/rollout-2026-01-01T00-00-00-00000000-0000-4000-8000-000000000001.jsonl": {
+      "compacted_with_summary": 0,
+      "content_blocks": {
+        "message:assistant:output_text": 38,
+        "message:developer:input_text": 12,
+        "message:user:input_text": 18
+      },
+      "exit_markers": {
+        "Exit code: N": 2,
+        "Process exited with code N": 32,
+        "Script completed": 11,
+        "Script failed": 1,
+        "Script running": 12
+      },
+      "forked": false,
+      "harness_version": "0.142.3",
+      "item_statuses": {
+        "completed": 2
+      },
+      "item_types": {
+        "AgentMessage": 38,
+        "ContextCompaction": 1,
+        "FileChange": 2,
+        "Reasoning": 3,
+        "UserMessage": 12
+      },
+      "items_with_a_call_id": 2,
+      "line_types": {
+        "compacted": 1,
+        "event_msg": 145,
+        "response_item": 215,
+        "session_meta": 1,
+        "turn_context": 12,
+        "world_state": 1
+      },
+      "lines": 375,
+      "outputs": 58,
+      "outputs_paired": 58,
+      "payload_types": {
+        "event_msg:item_completed": 56,
+        "event_msg:task_complete": 12,
+        "event_msg:task_started": 12,
+        "event_msg:thread_settings_applied": 10,
+        "event_msg:token_count": 55,
+        "response_item:custom_tool_call": 14,
+        "response_item:custom_tool_call_output": 14,
+        "response_item:function_call": 44,
+        "response_item:function_call_output": 44,
+        "response_item:message": 55,
+        "response_item:reasoning": 44
+      },
+      "spawn_outputs_naming_a_thread": 1,
+      "subagent": false,
+      "token_counts_with_usage": 55,
+      "turns": 12
+    },
+    "archived_sessions/rollout-2026-01-01T00-00-00-00000000-0000-4000-8000-000000000002.jsonl": {
+      "content_blocks": {
+        "message:assistant:output_text": 9,
+        "message:developer:input_text": 5,
+        "message:user:input_text": 7
+      },
+      "exit_markers": {
+        "Script completed": 15,
+        "Script running": 7
+      },
+      "forked": false,
+      "harness_version": "0.144.0-alpha.4",
+      "item_statuses": {},
+      "item_types": {
+        "AgentMessage": 9,
+        "Reasoning": 17,
+        "UserMessage": 3
+      },
+      "items_with_a_call_id": 0,
+      "line_types": {
+        "event_msg": 60,
+        "response_item": 86,
+        "session_meta": 1,
+        "turn_context": 3,
+        "world_state": 1
+      },
+      "lines": 151,
+      "outputs": 23,
+      "outputs_paired": 23,
+      "payload_types": {
+        "event_msg:item_completed": 29,
+        "event_msg:task_complete": 2,
+        "event_msg:task_started": 3,
+        "event_msg:token_count": 25,
+        "event_msg:turn_aborted": 1,
+        "response_item:custom_tool_call": 16,
+        "response_item:custom_tool_call_output": 16,
+        "response_item:function_call": 7,
+        "response_item:function_call_output": 7,
+        "response_item:message": 15,
+        "response_item:reasoning": 25
+      },
+      "subagent": true,
+      "token_counts_with_usage": 25,
+      "turns": 3
+    }
+  },
+  "files_whose_parent_thread_is_here": 1,
+  "threads": 2
+}

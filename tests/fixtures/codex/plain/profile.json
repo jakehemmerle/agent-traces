@@ -1,0 +1,46 @@
+{
+  "files": {
+    "sessions/2026/01/01/rollout-2026-01-01T00-00-00-00000000-0000-4000-8000-000000000001.jsonl": {
+      "content_blocks": {
+        "message:assistant:output_text": 4,
+        "message:developer:input_text": 3,
+        "message:user:input_text": 2
+      },
+      "exit_markers": {
+        "Process exited with code N": 8
+      },
+      "forked": false,
+      "harness_version": "0.116.0",
+      "item_statuses": {},
+      "item_types": {
+        "AgentMessage": 4,
+        "UserMessage": 1
+      },
+      "items_with_a_call_id": 0,
+      "line_types": {
+        "event_msg": 12,
+        "response_item": 28,
+        "session_meta": 1,
+        "turn_context": 1
+      },
+      "lines": 42,
+      "outputs": 8,
+      "outputs_paired": 8,
+      "payload_types": {
+        "event_msg:item_completed": 5,
+        "event_msg:task_complete": 1,
+        "event_msg:task_started": 1,
+        "event_msg:token_count": 5,
+        "response_item:function_call": 8,
+        "response_item:function_call_output": 8,
+        "response_item:message": 7,
+        "response_item:reasoning": 5
+      },
+      "subagent": false,
+      "token_counts_with_usage": 5,
+      "turns": 1
+    }
+  },
+  "files_whose_parent_thread_is_here": 0,
+  "threads": 1
+}
